@@ -108,3 +108,14 @@ export function getAgentEnv(agentId: string): Record<string, string> {
 export function hasSecret(scope: 'agent' | 'global', scopeId: string, name: string): boolean {
   return !!dbGet('SELECT 1 AS x FROM secrets WHERE scope = ? AND scope_id = ? AND name = ?', scope, scopeId, name);
 }
+
+/** Decrypt a single secret on demand (values never leave the backend except to harness env). */
+export function getSecretValue(scope: 'agent' | 'global', scopeId: string, name: string): string | null {
+  const row = dbGet<{ value: Uint8Array }>('SELECT value FROM secrets WHERE scope = ? AND scope_id = ? AND name = ?', scope, scopeId, name);
+  if (!row) return null;
+  try {
+    return decrypt(row.value);
+  } catch {
+    return null;
+  }
+}

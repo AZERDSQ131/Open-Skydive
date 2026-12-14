@@ -1,6 +1,5 @@
 import { CONFIG } from './config.ts';
-import { getAgentEnv, hasSecret } from './secrets.ts';
-import { opencode } from './harness/index.ts';
+import { resolveMistralKey } from './mistral_api.ts';
 import { HttpError, errorMessage } from './util.ts';
 
 export const TRANSCRIPTION_MODELS = [
@@ -17,43 +16,33 @@ export const TRANSCRIPTION_MODELS = [
   { id: 'voxtral-mini-latest', name: 'Voxtral Mini (latest)', hint: 'Legacy alias' },
 ];
 
-export interface MistralKeyInfo {
-  key: string;
-  source: 'env' | 'vault' | 'opencode' | 'none';
-}
-
-/** Resolve the Mistral API key: env → Open-Skydive vault → active Mistral credential connected in OpenCode. */
-export async function resolveMistralKey(agentId?: string, opts: { agentOnly?: boolean } = {}): Promise<MistralKeyInfo> {
-  if (!opts.agentOnly && CONFIG.mistralApiKey) return { key: CONFIG.mistralApiKey, source: 'env' };
-  const legacyEnvKey = process.env.OPEN_SKYDIVE_MISTRAL_API_KEY || process.env.SKYDIVE_MISTRAL_API_KEY;
-  if (legacyEnvKey && !opts.agentOnly) return { key: legacyEnvKey, source: 'env' };
-  // Vault first (explicit user override), agent scope wins over global.
-  if (agentId && hasSecret('agent', agentId, 'MISTRAL_API_KEY')) {
-    const env = getAgentEnv(agentId);
-    if (env.MISTRAL_API_KEY) return { key: env.MISTRAL_API_KEY, source: 'vault' };
-  }
-  if (hasSecret('global', 'default', 'MISTRAL_API_KEY')) {
-    const env = getAgentEnv('__none__');
-    if (env.MISTRAL_API_KEY) return { key: env.MISTRAL_API_KEY, source: 'vault' };
-  }
-  // Otherwise reuse the Mistral credential the user already connected in OpenCode.
-  try {
-    const key = await opencode.getMistralApiKey(false);
-    if (key) return { key, source: 'opencode' };
-  } catch {}
-  return { key: '', source: 'none' };
-}
+export const REALTIME_MODELS = [
+  {
+    id: 'voxtral-mini-transcribe-realtime-3',
+    name: 'Voxtral Mini Transcribe Realtime 3',
+    hint: 'Live microphone transcription with turn detection (default)',
+  },
+  {
+    id: 'voxtral-mini-transcribe-realtime-2602',
+    name: 'Voxtral Mini Transcribe Realtime 2',
+    hint: 'Previous realtime generation',
+  },
+];
 
 export async function transcriptionStatus(agentId?: string): Promise<Record<string, any>> {
-  const info = await resolveMistralKey(agentId);
+  const info = resolveMistralKey(agentId);
   return {
     provider: 'mistral',
     configured: !!info.key,
     source: info.source,
     defaultModel: CONFIG.transcriptionModel,
+    realtimeModel: CONFIG.realtimeModel,
     models: TRANSCRIPTION_MODELS,
+    realtimeModels: REALTIME_MODELS,
     streaming: true,
+    realtime: true,
     endpoint: '/v1/audio/transcriptions',
+    liveEndpoint: '/v1/voice',
     maxAudioBytes: CONFIG.maxAudioBytes,
     formats: ['mp3', 'wav', 'm4a', 'flac', 'ogg', 'webm', 'mp4'],
   };
@@ -103,60 +92,42 @@ function mistralErrorText(status: number, body: string): string {
   return body.slice(0, 300) || `HTTP ${status}`;
 }
 
-async function callMistral(input: TranscriptionInput, stream: boolean): Promise<{ res: Response; keyInfo: MistralKeyInfo; model: string }> {
+async function callMistral(input: TranscriptionInput, stream: boolean): Promise<{ res: Response; model: string }> {
   if (!input.file || input.file.length === 0) throw new HttpError(400, 'audio file is required (field "file")', 'missing_audio');
   if (input.file.length > CONFIG.maxAudioBytes) {
     throw new HttpError(413, `audio file too large (max ${Math.round(CONFIG.maxAudioBytes / (1024 * 1024))} MB)`, 'audio_too_large');
   }
   const model = (input.model || CONFIG.transcriptionModel).trim();
-  let info = await resolveMistralKey(input.agentId);
+  const info = resolveMistralKey(input.agentId);
   if (!info.key) {
     throw new HttpError(
       503,
-      'Mistral transcription is not configured: connect a Mistral key in OpenCode, set MISTRAL_API_KEY, or add the MISTRAL_API_KEY secret.',
+      'Mistral transcription is not configured: set MISTRAL_API_KEY or store it in the Open-Skydive vault (PUT /v1/secrets/MISTRAL_API_KEY).',
       'transcription_not_configured',
     );
   }
-  const doFetch = async (key: string): Promise<Response> => {
-    const fd = buildForm(input, model, stream);
-    const timeout = AbortSignal.timeout(CONFIG.transcriptionTimeoutMs);
-    return fetch(`${CONFIG.mistralBaseUrl}/v1/audio/transcriptions`, {
+  const fd = buildForm(input, model, stream);
+  const timeout = AbortSignal.timeout(CONFIG.transcriptionTimeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${CONFIG.mistralBaseUrl}/v1/audio/transcriptions`, {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${key}`,
+        authorization: `Bearer ${info.key}`,
         accept: stream ? 'text/event-stream' : 'application/json',
       },
       body: fd,
       signal: input.signal ? AbortSignal.any([timeout, input.signal]) : timeout,
     });
-  };
-  let res: Response;
-  try {
-    res = await doFetch(info.key);
   } catch (err) {
     throw new HttpError(502, `Mistral transcription request failed: ${errorMessage(err)}`, 'mistral_unreachable');
-  }
-  if (res.status === 401 && info.source === 'opencode') {
-    // Key in OpenCode may have been rotated: refresh once.
-    try {
-      await res.body?.cancel();
-    } catch {}
-    const fresh = await opencode.getMistralApiKey(true);
-    if (fresh && fresh !== info.key) {
-      info = { key: fresh, source: 'opencode' };
-      try {
-        res = await doFetch(info.key);
-      } catch (err) {
-        throw new HttpError(502, `Mistral transcription request failed: ${errorMessage(err)}`, 'mistral_unreachable');
-      }
-    }
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     const status = res.status === 401 || res.status === 403 ? 502 : res.status === 429 ? 429 : res.status >= 500 ? 502 : res.status;
     throw new HttpError(status, `Mistral transcription error (${res.status}): ${mistralErrorText(res.status, text)}`, 'mistral_error');
   }
-  return { res, keyInfo: info, model };
+  return { res, model };
 }
 
 /** Transcribe an audio file (non-streaming) via Mistral Voxtral. */
@@ -181,10 +152,7 @@ export async function transcribeAudio(input: TranscriptionInput): Promise<Record
   };
 }
 
-/**
- * Start a streaming transcription on Mistral (SSE: transcription.text.delta / transcription.done).
- * Returns the upstream Response whose body is a stream of normalized frames.
- */
+/** Start a streaming transcription on Mistral (SSE: transcription.text.delta / transcription.done). */
 export async function startStreamingTranscription(input: TranscriptionInput): Promise<{ res: Response; model: string }> {
   const { res, model } = await callMistral(input, true);
   return { res, model };

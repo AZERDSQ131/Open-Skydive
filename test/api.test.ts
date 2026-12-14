@@ -29,7 +29,8 @@ describe('REST API: agents, repo, memory, skills, versions', () => {
     const status = await s.api('GET', '/v1/status');
     assert.equal(status.status, 200);
     assert.ok(Array.isArray(status.data.harnesses));
-    assert.ok(status.data.harnesses.some((h: any) => h.key === 'opencode'));
+    assert.ok(status.data.harnesses.some((h: any) => h.key === 'mistral'));
+    assert.ok(status.data.voice && typeof status.data.voice.state === 'string');
     assert.ok(status.data.transcription);
   });
 
@@ -49,8 +50,8 @@ describe('REST API: agents, repo, memory, skills, versions', () => {
     assert.equal(r.data.soul, '# Role\nYou triage support tickets.\n');
     assert.ok(r.data.repoTree.some((f: any) => f.path === 'soul.md'));
     assert.ok(r.data.repoTree.some((f: any) => f.path === 'AGENTS.md'));
-    assert.ok(r.data.repoTree.some((f: any) => f.path === 'opencode.json'));
     assert.ok(r.data.repoTree.some((f: any) => f.path === '.memory/index.md'));
+    assert.ok(!r.data.repoTree.some((f: any) => f.path === 'opencode.json'));
 
     const dup = await s.api('POST', '/v1/agents', { name: 'Support Triage', harness: 'mock' });
     assert.equal(dup.status, 201);
@@ -160,7 +161,7 @@ describe('REST API: agents, repo, memory, skills, versions', () => {
     assert.equal(searchAfter.data.data.length, 0);
   });
 
-  it('validates MCP config and syncs it to opencode.json', async () => {
+  it('stores and validates MCP server configuration', async () => {
     const put = await s.api('PUT', `/v1/agents/${agentId}/mcp`, {
       servers: {
         fs: { transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] },
@@ -168,11 +169,12 @@ describe('REST API: agents, repo, memory, skills, versions', () => {
       },
     });
     assert.equal(put.status, 200, put.text);
-    const oc = await s.api('GET', `/v1/agents/${agentId}/repo/file?path=opencode.json`);
-    const cfg = JSON.parse(oc.data.content);
-    assert.equal(cfg.mcp.servers.fs.type, 'local');
-    assert.deepEqual(cfg.mcp.servers.fs.command, ['npx', '-y', '@modelcontextprotocol/server-filesystem', '/tmp']);
-    assert.equal(cfg.mcp.servers.docs.type, 'remote');
+    const got = await s.api('GET', `/v1/agents/${agentId}/mcp`);
+    assert.equal(got.status, 200);
+    assert.equal(got.data.servers.fs.command, 'npx');
+    assert.equal(got.data.servers.docs.url, 'https://example.com/mcp');
+    const file = await s.api('GET', `/v1/agents/${agentId}/repo/file?path=mcp.config.json`);
+    assert.equal(JSON.parse(file.data.content).servers.docs.url, 'https://example.com/mcp');
 
     const bad = await s.api('PUT', `/v1/agents/${agentId}/mcp`, { servers: [] });
     assert.equal(bad.status, 400);
@@ -233,8 +235,13 @@ describe('REST API: agents, repo, memory, skills, versions', () => {
     assert.ok(search.data.memory.length >= 1);
     const models = await s.api('GET', '/v1/models');
     assert.equal(models.status, 200);
-    assert.equal(models.data.harness, 'opencode');
+    assert.equal(models.data.harness, 'mistral');
+    assert.equal(models.data.defaultModel, 'mistral-large-4');
     assert.ok(Array.isArray(models.data.data));
+    const tools = await s.api('GET', '/v1/tools');
+    assert.equal(tools.status, 200);
+    assert.ok(tools.data.data.some((t: any) => t.name === 'computer_snapshot'));
+    assert.ok(tools.data.data.some((t: any) => t.name === 'shell'));
   });
 
   it('handles errors consistently', async () => {

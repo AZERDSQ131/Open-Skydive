@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS agents (
   avatar TEXT NOT NULL DEFAULT '',
   bio TEXT NOT NULL DEFAULT '',
   purpose TEXT NOT NULL DEFAULT '',
-  harness TEXT NOT NULL DEFAULT 'opencode',
+  harness TEXT NOT NULL DEFAULT 'mistral',
   model TEXT NOT NULL DEFAULT '',
   harness_config TEXT NOT NULL DEFAULT '{}',
   permissions TEXT NOT NULL DEFAULT '[]',

@@ -36,9 +36,11 @@ export async function startServer(env: Record<string, string> = {}): Promise<Tes
       OPEN_SKYDIVE_HOME: home,
       OPEN_SKYDIVE_PORT: String(port),
       OPEN_SKYDIVE_HOST: '127.0.0.1',
-      // Tests should not touch the developer's OpenCode service unless explicitly requested.
-      OPEN_SKYDIVE_OPENCODE_URL: 'http://127.0.0.1:9',
-      OPEN_SKYDIVE_OPENCODE_SPAWN: '0',
+      // Tests must not open the microphone or call paid APIs unless explicitly requested.
+      OPEN_SKYDIVE_VOICE_AUTOSTART: '0',
+      // Ignore any developer .env / global key unless the test passes one explicitly.
+      OPEN_SKYDIVE_MISTRAL_API_KEY: '',
+      MISTRAL_API_KEY: '',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

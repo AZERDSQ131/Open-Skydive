@@ -299,10 +299,9 @@ async function composePrompt(active: ActiveRun): Promise<string> {
   if (files.length) {
     text += `${text ? '\n\n' : ''}[Attached files: ${files.map((f) => `${f.name} <${f.url}>`).join(', ')}]`;
   }
-  // Harnesses that do not load AGENTS.md from the workspace get the persona/memory index
-  // injected once, at the first turn of a new harness session. OpenCode loads the repo's
-  // AGENTS.md + skills natively, so nothing is injected for it (no probe on the hot path).
-  if (!active.sessionId && active.adapter.key !== 'opencode' && active.adapter.key !== 'mock') {
+  // Mistral builds its own system prompt from AGENTS.md; mock ignores it. Other adapters that
+  // do not load AGENTS.md natively get the persona/memory index injected once per new session.
+  if (!active.sessionId && active.adapter.key !== 'mistral' && active.adapter.key !== 'mock') {
     const probe = await getProbe(active.adapter.key);
     if (!probe.loadsWorkspaceInstructions) {
       try {

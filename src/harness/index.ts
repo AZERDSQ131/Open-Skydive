@@ -1,25 +1,27 @@
+import { MistralAdapter } from './mistral.ts';
 import { MockAdapter } from './mock.ts';
-import { OpenCodeAdapter } from './opencode.ts';
 import { HttpError } from '../util.ts';
 import type { AgentRow } from '../types.ts';
 import type { HarnessAdapter, HarnessProbe } from './types.ts';
 
-const opencode = new OpenCodeAdapter();
+const mistral = new MistralAdapter();
 const mock = new MockAdapter();
 
 /**
- * Active harness registry. OpenCode is the connected harness; `mock` is the deterministic
- * in-process harness used by tests, benchmarks and UI development.
+ * Active harness registry.
+ * - `mistral` (default): native agent loop on the Mistral API (Mistral Large 4) with computer-use,
+ *   shell and workspace tools.
+ * - `mock`: deterministic in-process harness for tests, benchmarks and UI development.
  */
 export const adapters: Record<string, HarnessAdapter> = {
-  opencode,
+  mistral,
   mock,
 };
 
 export const HARNESS_NAMES = Object.keys(adapters);
 
 const probeCache = new Map<string, { at: number; probe: HarnessProbe }>();
-const PROBE_TTL_MS = 5000;
+const PROBE_TTL_MS = 4000;
 
 export async function getProbe(key: string, force = false): Promise<HarnessProbe> {
   const adapter = adapters[key];
@@ -55,26 +57,23 @@ export function invalidateProbe(key?: string): void {
   else probeCache.clear();
 }
 
-/** Resolve the concrete adapter for an agent. Only OpenCode (and mock) are wired for now. */
+/** Resolve the concrete adapter for an agent. Legacy "opencode" agents are remapped to Mistral. */
 export async function resolveHarness(agent: AgentRow): Promise<HarnessAdapter> {
-  const raw = String(agent.harness || 'opencode').trim().toLowerCase();
+  const raw = String(agent.harness || 'mistral').trim().toLowerCase();
   if (raw === 'mock' || raw === 'echo') return mock;
-  if (raw === 'opencode' || raw === 'auto' || raw === '') return opencode;
+  if (raw === 'mistral' || raw === 'auto' || raw === '' || raw === 'opencode' || raw === 'computer-use') return mistral;
+  if (raw.startsWith('mistral:')) return mistral;
   if (adapters[raw]) return adapters[raw];
   throw new HttpError(400, `unknown harness: ${agent.harness} (available: ${HARNESS_NAMES.join(', ')})`, 'unknown_harness');
 }
 
 export async function initHarnesses(): Promise<{ harnesses: HarnessProbe[] }> {
-  // Connect the multiplexed OpenCode event stream eagerly so the first run has zero setup latency.
-  try {
-    await opencode.init();
-  } catch {}
   const harnesses = await listHarnessStatuses(true);
   return { harnesses };
 }
 
 export async function shutdownHarnesses(): Promise<void> {
-  await Promise.allSettled([opencode.shutdown(), mock.shutdown?.()]);
+  await Promise.allSettled([mock.shutdown?.()]);
 }
 
-export { opencode };
+export { mistral };

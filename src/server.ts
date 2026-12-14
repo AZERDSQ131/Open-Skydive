@@ -5,6 +5,9 @@ import { closeDb, initDb } from './db.ts';
 import { initHarnesses, shutdownHarnesses } from './harness/index.ts';
 import { handleRequest, startApiBoot } from './api.ts';
 import { stopScheduler } from './routines.ts';
+import { voice } from './voice.ts';
+import { computer } from './computer.ts';
+import { resolveMistralKey } from './mistral_api.ts';
 import { errorMessage } from './util.ts';
 
 async function main(): Promise<void> {
@@ -38,17 +41,19 @@ async function main(): Promise<void> {
     server.listen(CONFIG.port, CONFIG.host, () => resolve());
   });
 
-  // Connect harnesses (OpenCode multiplexed SSE) before accepting traffic.
+  // Probe harnesses (Mistral API) before accepting traffic.
   const harnessReport = await initHarnesses();
   const recovery = startApiBoot();
 
-  const oc = harnessReport.harnesses.find((h) => h.key === 'opencode');
+  const ms = harnessReport.harnesses.find((h) => h.key === 'mistral');
+  const key = resolveMistralKey();
   const lines = [
     `open-skydive-backend v${CONFIG.version}`,
     `  listening   http://${CONFIG.host}:${CONFIG.port}`,
     `  home        ${paths.home}`,
     `  database    ${paths.db}`,
-    `  opencode    ${oc?.ready ? `ready — ${oc.detail}` : `not connected — ${oc?.detail || 'unknown'}`}`,
+    `  agent       ${ms?.ready ? `ready — ${ms.detail}` : `not ready — ${ms?.detail || 'unknown'}${ms?.hint ? ` · ${ms.hint}` : ''}`}`,
+    `  key         ${key.key ? `Mistral key from ${key.source}` : 'Mistral key missing (MISTRAL_API_KEY or vault secret)'}`,
     `  openapi     http://${CONFIG.host}:${CONFIG.port}/openapi.json`,
   ];
   if (recovery.interrupted) lines.push(`  recovery    ${recovery.interrupted} stale run(s) marked interrupted`);
@@ -57,8 +62,20 @@ async function main(): Promise<void> {
   console.log(lines.join('\n'));
 
   // Warm the model catalog in the background (non-blocking).
-  if (oc?.ready) {
+  if (ms?.ready) {
     fetch(`http://${CONFIG.host}:${CONFIG.port}/v1/models`).catch(() => {});
+  }
+
+  // Live voice loop: as soon as the backend starts it listens to the microphone, transcribes
+  // in real time with Mistral Voxtral Realtime, and sends final utterances to the Mistral agent.
+  if (CONFIG.voiceAutostart) {
+    if (key.key) {
+      setTimeout(() => {
+        voice.autostart().catch(() => {});
+      }, 150);
+    } else {
+      console.log('  voice       autostart skipped — no Mistral key (set MISTRAL_API_KEY or PUT /v1/secrets/MISTRAL_API_KEY)');
+    }
   }
 
   let shuttingDown = false;
@@ -67,18 +84,21 @@ async function main(): Promise<void> {
     shuttingDown = true;
     console.log(`\n[open-skydive] ${signal} received, shutting down…`);
     stopScheduler();
+    try {
+      await voice.stop();
+    } catch {}
+    computer.shutdown();
     await shutdownHarnesses();
     server.close(() => {
       closeDb();
       process.exit(0);
     });
-    // Do not hang forever on open SSE connections.
     setTimeout(() => {
       try {
         closeDb();
       } catch {}
       process.exit(0);
-    }, 1500).unref();
+    }, 1800).unref();
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));

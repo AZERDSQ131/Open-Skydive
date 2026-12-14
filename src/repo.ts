@@ -56,8 +56,8 @@ Reply with a short summary of what you consolidated.
 
 const REPO_TEMPLATE_INDEX_TS = `// Agent harness entrypoint (optional).
 // Each Open-Skydive agent is backed by this git repository ("the self").
-// The backend drives the agent through its configured harness (OpenCode, Hermes,
-// OpenClaw, or any CLI). This file is reserved for custom entrypoints and tools.
+// The backend drives the agent through its configured harness (Mistral Large 4 by default,
+// with computer-use, shell and workspace tools). This file is reserved for custom entrypoints.
 export {};
 `;
 
@@ -602,48 +602,6 @@ export function writeMcpConfig(agentId: string, config: { servers: Record<string
   atomicWrite(join(agentRepoDir(agentId), 'mcp.config.json'), JSON.stringify(config, null, 2) + '\n');
 }
 
-function mcpServersForOpenCode(servers: Record<string, any>): Record<string, any> {
-  const out: Record<string, any> = {};
-  for (const [name, raw] of Object.entries(servers || {})) {
-    if (!raw || typeof raw !== 'object') continue;
-    const s: any = raw;
-    if (s.type === 'local' || s.type === 'remote') {
-      out[name] = s;
-      continue;
-    }
-    const transport = String(s.transport || s.type || 'stdio').toLowerCase();
-    if (transport === 'stdio' || transport === 'local' || s.command) {
-      const cmd = Array.isArray(s.command) ? s.command.map(String) : [String(s.command || '')];
-      if (Array.isArray(s.args)) cmd.push(...s.args.map(String));
-      const entry: any = { type: 'local', command: cmd };
-      if (s.cwd) entry.cwd = s.cwd;
-      if (s.env && typeof s.env === 'object') entry.environment = s.env;
-      if (s.disabled === true || s.enabled === false) entry.disabled = true;
-      out[name] = entry;
-    } else if (s.url) {
-      const entry: any = { type: 'remote', url: String(s.url) };
-      if (s.headers && typeof s.headers === 'object') entry.headers = s.headers;
-      if (s.disabled === true || s.enabled === false) entry.disabled = true;
-      out[name] = entry;
-    }
-  }
-  return out;
-}
-
-export function buildOpencodeJson(agent: AgentRow): Record<string, any> {
-  const rules = parseJson<any[]>(agent.permissions, []);
-  const permissions = Array.isArray(rules) && rules.length ? rules : [{ action: '*', resource: '*', effect: 'allow' }];
-  const mcp = readMcpConfig(agent.id);
-  const cfg: Record<string, any> = {
-    $schema: 'https://opencode.ai/config.json',
-    permissions,
-    skills: { paths: ['skills'] },
-  };
-  const servers = mcpServersForOpenCode(mcp.servers);
-  if (Object.keys(servers).length) cfg.mcp = { servers };
-  return cfg;
-}
-
 export function buildAgentsMd(agent: AgentRow): string {
   const soul = readSoul(agent.id).trim();
   const index = (() => {
@@ -671,9 +629,10 @@ You are running inside your own git-versioned workspace (the current directory).
 - \`soul.md\` — your persona and standing instructions.
 - \`.memory/\` — durable memory shared across every conversation, teammate, and channel. When you learn a fact, preference, decision, or correction worth keeping, write it to a markdown file under \`.memory/\` (\`users/\`, \`projects/\`, \`reference/\`, \`feedback/\`) and keep \`.memory/index.md\` updated with a one-line summary per file. Keep memories short and factual; merge and delete stale notes.
 - \`skills/<name>/SKILL.md\` — reusable workflows (instructions, optionally scripts and references). Follow a matching skill whenever one applies, and write a new skill when you work out a repeatable process.
-- \`mcp.config.json\` — MCP servers connected to you.
 - \`dreaming.md\` — instructions for your periodic memory reflection pass.
 - \`tools/\` — custom tool definitions.
+
+Use your \`read_file\` / \`write_file\` tools (or \`shell\`) to maintain \`.memory/\` and \`.memory/index.md\`.
 Never write secrets or credentials into files.
 
 ## Memory index
@@ -695,13 +654,6 @@ export function refreshGeneratedFiles(agent: AgentRow): { changed: boolean } {
   let changed = false;
   if (before !== next) {
     atomicWrite(agentsPath, next);
-    changed = true;
-  }
-  const ocPath = join(agentRepoDir(agent.id), 'opencode.json');
-  const ocNext = JSON.stringify(buildOpencodeJson(agent), null, 2) + '\n';
-  const ocBefore = existsSync(ocPath) ? readFileSync(ocPath, 'utf8') : '';
-  if (ocBefore !== ocNext) {
-    atomicWrite(ocPath, ocNext);
     changed = true;
   }
   return { changed };
@@ -749,7 +701,7 @@ export async function ensureAgentRepo(agent: AgentRow, opts: { soul?: string } =
 // Generic repo file access (for the frontend file explorer / editor)
 // ---------------------------------------------------------------------------
 
-const REPO_ALLOWED_ROOT_FILES = new Set(['soul.md', 'dreaming.md', 'mcp.config.json', 'AGENTS.md', 'opencode.json', 'index.ts', 'tools/README.md']);
+const REPO_ALLOWED_ROOT_FILES = new Set(['soul.md', 'dreaming.md', 'mcp.config.json', 'AGENTS.md', 'index.ts', 'tools/README.md']);
 
 export function listRepoTree(agentId: string, maxEntries = 500): Array<{ path: string; type: 'dir' | 'file'; size?: number }> {
   const root = agentRepoDir(agentId);

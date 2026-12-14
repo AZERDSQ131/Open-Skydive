@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Open-Skydive backend benchmark. Zero dependencies, spawns an isolated server.
-// Usage: node bench/bench.mjs [--opencode] [--json]
+// Usage: node bench/bench.mjs [--mistral] [--json]
 
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
 const JSON_OUT = args.has('--json');
-const WITH_OPENCODE = args.has('--opencode');
+const WITH_MISTRAL = args.has('--mistral');
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -58,7 +58,8 @@ async function main() {
       OPEN_SKYDIVE_HOME: home,
       OPEN_SKYDIVE_PORT: String(port),
       OPEN_SKYDIVE_HOST: '127.0.0.1',
-      ...(WITH_OPENCODE ? { OPEN_SKYDIVE_OPENCODE_URL: '' } : { OPEN_SKYDIVE_OPENCODE_URL: 'http://127.0.0.1:9', OPEN_SKYDIVE_OPENCODE_SPAWN: '0' }),
+      OPEN_SKYDIVE_VOICE_AUTOSTART: '0',
+      ...(WITH_MISTRAL ? {} : { OPEN_SKYDIVE_MISTRAL_API_KEY: '' }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -361,15 +362,14 @@ async function main() {
     }
 
     // ---------------------------------------------------------------------
-    // 5. Optional live OpenCode run
+    // 5. Optional live Mistral Large 4 runs
     // ---------------------------------------------------------------------
-    if (WITH_OPENCODE) {
+    if (WITH_MISTRAL) {
       try {
         const models = (await api('GET', '/v1/models?refresh=1')).data;
-        const free = models.find((m) => /free/.test(m.id));
-        const model = (free || models[0])?.id;
-        const ocAgent = await api('POST', '/v1/agents', { name: 'Bench OpenCode', purpose: 'Reply briefly.', harness: 'opencode', model });
-        const t = await api('POST', '/v1/threads', { agentId: ocAgent.id, title: 'Bench OpenCode' });
+        const model = models.find((m) => m.id === 'mistral-large-4')?.id || models[0]?.id;
+        const msAgent = await api('POST', '/v1/agents', { name: 'Bench Mistral', purpose: 'Reply briefly and use tools when asked.', harness: 'mistral', model });
+        const t = await api('POST', '/v1/threads', { agentId: msAgent.id, title: 'Bench Mistral' });
         const measure = async (text) => {
           const s = performance.now();
           const res = await fetch(`${base}/v1/threads/${t.id}/messages?stream=1`, {
@@ -378,14 +378,21 @@ async function main() {
             body: JSON.stringify({ text }),
           });
           const lines = parseNdjson(await res.text());
-          return { wallMs: +(performance.now() - s).toFixed(0), lines };
+          return { wallMs: +(performance.now() - s).toFixed(0), lines, tools: lines.filter((l) => l.type === 'tool.started').map((l) => l.data.name) };
         };
         const first = await measure('Reply with exactly one word: pong');
         const second = await measure('Repeat the exact same single word, nothing else.');
+        const toolTurn = await measure('Use the shell tool to run: echo bench-ok . Reply with the exact output only.');
         const runs = (await api('GET', `/v1/threads/${t.id}/runs`)).data;
-        results.opencode = { model, runs: runs.map((r) => ({ status: r.status, ttftMs: r.ttftMs, dispatchMs: r.dispatchMs, durationMs: r.durationMs, harness: r.harness })), firstLines: first.lines.length, secondLines: second.lines.length };
+        results.mistral = {
+          model,
+          runs: runs.map((r) => ({ status: r.status, ttftMs: r.ttftMs, dispatchMs: r.dispatchMs, durationMs: r.durationMs, harness: r.harness, usage: r.usage })),
+          firstLines: first.lines.length,
+          secondLines: second.lines.length,
+          toolTurn: { wallMs: toolTurn.wallMs, tools: toolTurn.tools, lines: toolTurn.lines.length },
+        };
       } catch (err) {
-        results.opencode = { error: String(err?.message || err) };
+        results.mistral = { error: String(err?.message || err) };
       }
     }
 
@@ -442,13 +449,14 @@ function printReport(r) {
   console.log('\nSSE');
   console.log(`  ${r.sse.deltaEvents} text.delta events · server→client lag avg ${fmt(r.sse.receiveLagMs.avg)} ms · p50 ${fmt(r.sse.receiveLagMs.p50)} ms · p99 ${fmt(r.sse.receiveLagMs.p99)} ms`);
   console.log(`  replay (since=0, follow=0) p50 ${fmt(r.sse.replayMs.p50)} ms · p95 ${fmt(r.sse.replayMs.p95)} ms`);
-  if (r.opencode) {
-    console.log('\nLive OpenCode runs');
-    if (r.opencode.error) console.log('  error: ' + r.opencode.error);
+  if (r.mistral) {
+    console.log('\nLive Mistral Large 4 runs (--mistral)');
+    if (r.mistral.error) console.log('  error: ' + r.mistral.error);
     else {
-      for (const [i, run] of r.opencode.runs.entries()) {
-        console.log(`  turn ${i + 1}: status=${run.status} dispatch=${run.dispatchMs} ms ttft=${run.ttftMs} ms duration=${run.durationMs} ms`);
-      }
+      r.mistral.runs.forEach((run, i) => {
+        console.log(`  turn ${i + 1}: status=${run.status} dispatch=${run.dispatchMs} ms ttft=${run.ttftMs} ms duration=${run.durationMs} ms tokens=${run.usage?.input ?? '?'}/${run.usage?.output ?? '?'}`);
+      });
+      if (r.mistral.toolTurn) console.log(`  tool turn: wall=${r.mistral.toolTurn.wallMs} ms tools=[${r.mistral.toolTurn.tools.join(', ')}] events=${r.mistral.toolTurn.lines}`);
     }
   }
   console.log('\nServer metrics');

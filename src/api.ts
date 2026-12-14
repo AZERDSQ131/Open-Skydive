@@ -77,8 +77,12 @@ import {
 import { listFeed, addFeed } from './feed.ts';
 import { metricsSnapshot, recordHttp } from './metrics.ts';
 import { attachGlobalSse, attachThreadSse, publishGlobal, subscribeThread } from './events.ts';
-import { getProbe, listHarnessStatuses, opencode, HARNESS_NAMES } from './harness/index.ts';
-import { resolveMistralKey, startStreamingTranscription, transcribeAudio, transcriptionStatus } from './audio.ts';
+import { getProbe, listHarnessStatuses, mistral, HARNESS_NAMES } from './harness/index.ts';
+import { AGENT_TOOLS } from './harness/tools.ts';
+import { computer } from './computer.ts';
+import { voice } from './voice.ts';
+import { resolveMistralKey } from './mistral_api.ts';
+import { startStreamingTranscription, transcribeAudio, transcriptionStatus } from './audio.ts';
 import type { TranscriptionInput } from './audio.ts';
 import { dbAll, dbGet } from './db.ts';
 import { getMessageRow, getRunRow, getThreadRow } from './rows.ts';
@@ -291,7 +295,8 @@ add(
       activeRuns: activeRunsSnapshot(),
       harnesses,
       transcription,
-      models: { cached: modelsCache.data.length, cachedAt: modelsCache.at || null },
+      voice: voice.status(),
+      models: { cached: modelsCache.data.length, cachedAt: modelsCache.at || null, default: CONFIG.mistralModel },
       storage: { home: getPaths().home, db: getPaths().db },
     };
   },
@@ -306,7 +311,7 @@ add(
     const data = await listHarnessStatuses(force);
     return { data, active: HARNESS_NAMES };
   },
-  { summary: 'Harness connectivity status (OpenCode, mock)', tag: 'system' },
+  { summary: 'Harness status (Mistral Large 4 API, mock)', tag: 'system' },
 );
 
 add(
@@ -316,17 +321,31 @@ add(
     const refresh = ctx.query.get('refresh') === '1';
     if (refresh || !modelsCache.at || now() - modelsCache.at > 60_000) {
       try {
-        modelsCache.data = await opencode.listModels();
+        modelsCache.data = await mistral.listModels();
         modelsCache.at = now();
       } catch {
         if (!modelsCache.at) modelsCache.at = now();
       }
     }
     const data = modelsCache.data;
-    return { harness: 'opencode', data, count: data.length, cachedAt: modelsCache.at };
+    return { harness: 'mistral', defaultModel: CONFIG.mistralModel, data, count: data.length, cachedAt: modelsCache.at };
   },
-  { summary: 'Models available in OpenCode (provider/model ids)', tag: 'system' },
+  { summary: 'Mistral chat models (tool calling capable; Mistral Large 4 first)', tag: 'system' },
 );
+
+add(
+  'GET',
+  '/v1/tools',
+  async () => ({
+    data: AGENT_TOOLS.map((t) => ({ name: t.function.name, description: t.function.description, parameters: t.function.parameters })),
+  }),
+  { summary: 'Tools exposed to the Mistral agent (computer-use, shell, files)', tag: 'system' },
+);
+
+add('GET', '/v1/computer/status', async () => computer.status(), {
+  summary: 'Computer-use driver status (cua-driver, Wayland/Hyprland, windows)',
+  tag: 'computer',
+});
 
 add('GET', '/v1/metrics', async () => metricsSnapshot(), { summary: 'Latency + throughput metrics', tag: 'system' });
 
@@ -954,6 +973,48 @@ add('POST', '/v1/channels/webhook/:agentRef', async (ctx) => {
 }, { summary: 'Inbound webhook channel: posts a message to an agent (/by id or @handle)', tag: 'channels' });
 
 // ---------------------------------------------------------------------------
+// Live voice loop (mic → Mistral realtime transcription → Mistral agent)
+// ---------------------------------------------------------------------------
+
+add('GET', '/v1/voice/status', async () => voice.status(), {
+  summary: 'Live voice status: state, partial transcript, last final, thread/agent, mic & realtime connection',
+  tag: 'voice',
+});
+
+add(
+  'POST',
+  '/v1/voice/start',
+  async (ctx) => {
+    const b = ctx.body || {};
+    if (b.agentId) {
+      const a = resolveAgentRow(String(b.agentId));
+      b.agentId = a.id;
+    }
+    return voice.start({ language: b.language, agentId: b.agentId, threadId: b.threadId });
+  },
+  { summary: 'Start live listening (mic → realtime transcription → agent). Body: { language?, agentId?, threadId? }', tag: 'voice' },
+);
+
+add('POST', '/v1/voice/stop', async () => voice.stop(), { summary: 'Stop live listening and release the microphone', tag: 'voice' });
+add('POST', '/v1/voice/pause', async () => voice.pause(), { summary: 'Pause live listening (keeps state, releases mic/WS)', tag: 'voice' });
+add('POST', '/v1/voice/resume', async () => voice.resume(), { summary: 'Resume paused live listening', tag: 'voice' });
+
+add(
+  'POST',
+  '/v1/voice/say',
+  async (ctx) => {
+    const text = typeof ctx.body?.text === 'string' ? ctx.body.text.trim() : '';
+    if (!text) throw new HttpError(400, 'text is required');
+    try {
+      return await voice.say(text);
+    } catch (err) {
+      throw new HttpError(400, errorMessage(err), 'voice_say_failed');
+    }
+  },
+  { summary: 'Inject a final transcript/typed command into the voice pipeline (no microphone needed)', tag: 'voice' },
+);
+
+// ---------------------------------------------------------------------------
 // Mistral transcription (Voxtral)
 // ---------------------------------------------------------------------------
 
@@ -1197,7 +1258,7 @@ add(
     }
     return HANDLED;
   },
-  { summary: 'Transcribe audio with Mistral Voxtral. Body: multipart (file), raw audio/*, or JSON {audio: base64|dataURL}. stream=true → SSE (transcription.text.delta / transcription.done)', tag: 'audio', rawBody: true, audioBody: true },
+  { summary: 'Transcribe audio with Mistral Voxtral. Body: multipart (file), raw audio/*, or JSON {audio: base64|dataURL}. stream=true → SSE (transcription.text.delta / transcription.done). For continuous microphone transcription use /v1/voice/*', tag: 'audio', rawBody: true, audioBody: true },
 );
 
 // ---------------------------------------------------------------------------
