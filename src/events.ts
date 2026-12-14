@@ -285,7 +285,12 @@ export function attachGlobalSse(req: IncomingMessage, res: ServerResponse, url: 
   const typesParam = url.searchParams.get('types');
   const filterTypes = typesParam ? new Set(typesParam.split(',').map((s) => s.trim()).filter(Boolean)) : null;
   const heartbeatMs = Number(url.searchParams.get('heartbeat') ?? CONFIG.sseHeartbeatMs) || CONFIG.sseHeartbeatMs;
+  const follow = url.searchParams.get('follow') !== '0' && url.searchParams.get('follow') !== 'false';
   const sse = new SseWriter(req, res, heartbeatMs);
+  if (!follow) {
+    sse.end();
+    return;
+  }
   const unsubscribe = subscribeGlobal((ev) => {
     if (filterTypes) {
       let match = false;

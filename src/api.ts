@@ -255,7 +255,7 @@ add(
   async () => ({
     name: CONFIG.name,
     version: CONFIG.version,
-    description: 'Skydive-style agent backend — OpenCode harness + Mistral (Voxtral) transcription',
+    description: 'Open-Skydive backend — open-source, local-first computer-use agent backend (OpenCode harness + Mistral Voxtral transcription)',
     docs: '/openapi.json',
     health: '/health',
     api: '/v1',
@@ -1293,9 +1293,9 @@ export function buildOpenApi(): Record<string, any> {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Skydive Backend API',
+      title: 'Open-Skydive Backend API',
       version: CONFIG.version,
-      description: 'Skydive-style agent backend: OpenCode harness + Mistral Voxtral transcription. See docs/API.md for the full contract and event reference.',
+      description: 'Open-Skydive agent backend: threads, agents, git workspaces, memory, routines, harnesses (OpenCode, mock) and Mistral Voxtral transcription. See docs/API.md for the full contract and event reference.',
     },
     servers: [{ url: `http://${CONFIG.host}:${CONFIG.port}` }],
     components: {
@@ -1388,7 +1388,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
 
   const { route, params } = matched;
   if (!route.meta.public && pathname.startsWith('/v1') && unauthorized(req)) {
-    sendJson(req, res, 401, { error: 'unauthorized: provide Authorization: Bearer <SKYDIVE_API_KEY>', code: 'unauthorized' });
+    sendJson(req, res, 401, { error: 'unauthorized: provide Authorization: Bearer <OPEN_SKYDIVE_API_KEY>', code: 'unauthorized' });
     recordHttp(routeKey, performance.now() - start, 401);
     return;
   }
@@ -1431,7 +1431,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
     } else {
       status = 500;
       const msg = errorMessage(err);
-      if (process.env.SKYDIVE_DEBUG) console.error('[api] unhandled error', err);
+      if (process.env.OPEN_SKYDIVE_DEBUG || process.env.SKYDIVE_DEBUG) console.error('[api] unhandled error', err);
       sendError(req, res, 500, msg || 'internal error', 'internal_error');
     }
   } finally {

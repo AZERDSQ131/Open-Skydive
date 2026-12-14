@@ -22,10 +22,11 @@ export interface MistralKeyInfo {
   source: 'env' | 'vault' | 'opencode' | 'none';
 }
 
-/** Resolve the Mistral API key: env → Skydive vault → active Mistral credential connected in OpenCode. */
+/** Resolve the Mistral API key: env → Open-Skydive vault → active Mistral credential connected in OpenCode. */
 export async function resolveMistralKey(agentId?: string, opts: { agentOnly?: boolean } = {}): Promise<MistralKeyInfo> {
   if (!opts.agentOnly && CONFIG.mistralApiKey) return { key: CONFIG.mistralApiKey, source: 'env' };
-  if (process.env.SKYDIVE_MISTRAL_API_KEY && !opts.agentOnly) return { key: process.env.SKYDIVE_MISTRAL_API_KEY, source: 'env' };
+  const legacyEnvKey = process.env.OPEN_SKYDIVE_MISTRAL_API_KEY || process.env.SKYDIVE_MISTRAL_API_KEY;
+  if (legacyEnvKey && !opts.agentOnly) return { key: legacyEnvKey, source: 'env' };
   // Vault first (explicit user override), agent scope wins over global.
   if (agentId && hasSecret('agent', agentId, 'MISTRAL_API_KEY')) {
     const env = getAgentEnv(agentId);

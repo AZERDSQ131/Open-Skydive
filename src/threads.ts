@@ -245,7 +245,7 @@ export async function delegateToAgent(
       if (!row) return;
       dbRun(
         `INSERT INTO messages(id, thread_id, agent_id, run_id, role, text, reasoning, parts, status, error, metadata, seq, created_at, updated_at, completed_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         msgId, parentThreadId, target.id, outcome.runId, 'assistant', text, msg?.reasoning || '', JSON.stringify(parts),
         outcome.status === 'succeeded' ? 'complete' : 'failed', outcome.error || null,
         JSON.stringify({ subagent: { threadId: child.id, agentId: target.id, runId: outcome.runId, status: outcome.status } }),

@@ -308,7 +308,7 @@ async function composePrompt(active: ActiveRun): Promise<string> {
       try {
         const agentsMd = readFileSync(join(agentRepoDir(active.agentId), 'AGENTS.md'), 'utf8');
         text =
-          `<skydive_agent_context workspace="${agentRepoDir(active.agentId)}">\n${agentsMd}\n</skydive_agent_context>\n\n` + text;
+          `<open_skydive_agent_context workspace="${agentRepoDir(active.agentId)}">\n${agentsMd}\n</open_skydive_agent_context>\n\n` + text;
       } catch {}
     }
   }
@@ -504,7 +504,9 @@ function createActiveRun(run: RunRow, thread: ThreadRow, agent: AgentRow, adapte
         metadata: data.metadata || {},
       });
       if (settings.autoApprove) {
-        void respondPermissionInternal(state, requestId, 'allow', true).catch(() => {});
+        queueMicrotask(() => {
+          void respondPermissionInternal(state, requestId, 'allow', true).catch(() => {});
+        });
       }
     },
     usage(u: Usage, model?: string) {
@@ -794,7 +796,9 @@ function finishWaiter(runId: string, outcome: RunOutcome): void {
     for (const fn of hooks) {
       try {
         fn(outcome);
-      } catch {}
+      } catch (err) {
+        if (process.env.SKYDIVE_DEBUG) console.error('[run-hook] error', err);
+      }
     }
   }
 }

@@ -70,12 +70,9 @@ export class MockAdapter implements HarnessAdapter {
     if (permissionMode) {
       const reqId = `mockperm_${ctx.runId.slice(-6)}`;
       const permCfg = typeof cfg.permission === 'object' ? cfg.permission : {};
-      ctx.permission(reqId, {
-        action: permCfg.action || 'shell',
-        resources: permCfg.resources || ['echo hello'],
-        message: permCfg.message || 'Mock permission request',
-      });
-      const decision = await new Promise<'allow' | 'deny'>((resolve) => {
+      // Register the pending permission *before* notifying the orchestrator so that
+      // synchronous auto-approval can resolve it immediately.
+      const decisionPromise = new Promise<'allow' | 'deny'>((resolve) => {
         const done = (d: 'allow' | 'deny') => {
           this.pendingPerms.delete(reqId);
           ctx.signal.removeEventListener('abort', onAbort);
@@ -85,6 +82,12 @@ export class MockAdapter implements HarnessAdapter {
         this.pendingPerms.set(reqId, done);
         ctx.signal.addEventListener('abort', onAbort, { once: true });
       });
+      ctx.permission(reqId, {
+        action: permCfg.action || 'shell',
+        resources: permCfg.resources || ['echo hello'],
+        message: permCfg.message || 'Mock permission request',
+      });
+      const decision = await decisionPromise;
       if (decision === 'deny') {
         ctx.finishReason = 'permission_denied';
       }

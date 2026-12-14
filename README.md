@@ -1,13 +1,41 @@
-# Skydive
+# Open-Skydive
 
-Skydive is a local-first AI agent backend with pluggable harnesses, a git-versioned workspace per agent, durable memory, scheduled routines, real-time event streaming, and voice transcription. It is written in TypeScript for Node.js 24+, runs directly from source (native type stripping), has **zero runtime dependencies**, and stores everything in a single SQLite database (`node:sqlite`) under `~/.skydive/`.
+**An open-source, local-first take on [OpenAI's Skydive](https://openai.com/index/meet-skydive/).**
 
-The repository also ships the Skydive visual identity (vector logo + transparent PNG) and documentation for the project's research tracks.
+Skydive turns words into actions: you speak or type what you want, and an agent operates your computer in real time — clicking, typing, navigating apps — while you watch, steer, and interrupt at any moment. Open-Skydive brings that idea to an open, self-hosted stack: a zero-dependency agent backend with pluggable harnesses, git-versioned agent workspaces, durable memory, voice transcription, scheduled routines, real-time event streaming, and research + assets for universal computer use.
+
+> Open-Skydive is an independent, community project. It is not affiliated with, sponsored by, or endorsed by OpenAI. "Skydive" in this repository refers to this open-source implementation and its design goals, not to OpenAI's product.
+
+## What is in this repository
+
+| Area | What it does |
+|---|---|
+| **Backend core (`src/`)** | Agents, threads, runs, streaming events, memory, skills, routines, secrets vault, audio transcription, metrics, and a full REST + SSE + OpenAPI HTTP API. |
+| **Harness adapters (`src/harness/`)** | `opencode` (real agent harness over HTTP + SSE with a managed server fallback) and `mock` (deterministic in-process harness for tests, benchmarks, and UI development). |
+| **HTTP API (`src/api.ts`, `src/server.ts`)** | Node HTTP server (`npm start`) exposing `/v1/*`, NDJSON streaming, SSE event streams, `/health`, `/openapi.json`. |
+| **Tests (`test/`)** | End-to-end tests that spawn the real server and exercise the API, streaming, agents, repo/memory/skills, and routines. |
+| **Computer-use research (`docs/computer-use-python.md`)** | Survey of the 2026 computer-use ecosystem in Python (Linux/macOS/Windows/browser), model APIs, security, and how a universal computer-use layer plugs into Open-Skydive. |
+| **Visual identity** | `open-skydive-logo.svg` / `open-skydive-logo.png` and the "Listening" pill overlay widget for Omarchy Shell (see below). |
+
+## Why Open-Skydive
+
+OpenAI's Skydive is built around a fast, always-on computer-use loop with voice, live screen understanding, a lightweight overlay, and instant interruption. Open-Skydive targets the same experience with open building blocks:
+
+- **Talk or type** — voice input via Mistral Voxtral transcription (`/v1/audio/transcriptions`, sync and streaming) and plain text messages, switchable within a session.
+- **Watch it work** — every run streams text, reasoning, tool calls, permission prompts, and usage over NDJSON and SSE (`/v1/threads/:id/events` with replay/`Last-Event-ID`).
+- **Stay in control** — stop/interrupt a run at any time (`/v1/threads/:id/interrupt`), answer permission requests yourself or auto-approve, and keep secrets in an encrypted local vault.
+- **Agents with a persistent self** — each agent owns a git-versioned workspace (`soul.md`, `.memory/`, `skills/`, `tools/`, `mcp.config.json`, generated `AGENTS.md`/`opencode.json`) with full history and restore.
+- **Runs unattended** — cron, interval, and one-shot routines with timezone support, boot recovery, and per-firing tracking.
+- **Works with real harnesses** — OpenCode sessions, MCP servers, subagent delegation between agents, model catalog, and a mock harness for deterministic tests.
+- **Local-first and private** — single SQLite database (`node:sqlite`), data under `~/.open-skydive/`, zero runtime dependencies, no telemetry.
+- **Computer-use roadmap** — `docs/computer-use-python.md` lays out the universal computer-use architecture (AT-SPI2/UIA/AX/CDP perception, cua-driver, canonical actions, safety policy) to plug into the harness contract.
 
 ## Repository layout
 
 ```
 src/
+  server.ts          HTTP server entrypoint (npm start) + graceful shutdown
+  api.ts             Router, REST endpoints, NDJSON/SSE handlers, OpenAPI generation
   agents.ts          Agent CRUD, settings, serialization
   audio.ts           Mistral Voxtral transcription (sync + streaming)
   config.ts          Environment-driven configuration and paths
@@ -27,19 +55,87 @@ src/
   harness/
     index.ts         Harness registry, probing, lifecycle
     types.ts         HarnessAdapter / RunContext contracts
-    opencode.ts      OpenCode server adapter (HTTP + SSE)
-    mock.ts          Deterministic in-process harness for tests/UI dev
+    opencode.ts      OpenCode adapter (HTTP + multiplexed SSE)
+    mock.ts          Deterministic in-process harness
+test/
+  helpers.ts         Spawns an isolated server, API/SSE helpers
+  api.test.ts        REST API tests (agents, repo, memory, skills, auth...)
+  turns.test.ts      Streaming, SSE, queueing, interrupts, permissions, routines...
 docs/
-  computer-use-python.md   Research: computer-use ecosystem in Python and a universal architecture
-skydive-logo.svg     600 x 600 vector logo source
-skydive-logo.png     1024 x 1024 transparent export
+  computer-use-python.md   Computer-use research and universal architecture
+open-skydive-logo.svg      600 x 600 vector logo source
+open-skydive-logo.png      1024 x 1024 transparent export
 ```
+
+## Quick start
+
+Requirements: **Node.js 24+** (uses `node:sqlite`, native TypeScript type stripping, `AbortSignal.any`), `git`, and optionally the `opencode` CLI for the default harness. No npm dependencies.
+
+```bash
+# start the backend on http://127.0.0.1:4517
+npm start
+
+# or with auto-reload during development
+npm run dev
+
+# run the test suite
+npm test
+```
+
+Health and discovery:
+
+```bash
+curl http://127.0.0.1:4517/health
+curl http://127.0.0.1:4517/v1/status
+curl http://127.0.0.1:4517/openapi.json
+```
+
+Create an agent and talk to it with the deterministic mock harness:
+
+```bash
+AGENT=$(curl -s -X POST http://127.0.0.1:4517/v1/agents \
+  -H 'content-type: application/json' \
+  -d '{"name":"Navigator","harness":"mock","harnessConfig":{"reply":"On it."}}')
+
+THREAD=$(curl -s -X POST http://127.0.0.1:4517/v1/threads \
+  -H 'content-type: application/json' \
+  -d "{\"agentId\":\"$(echo "$AGENT" | jq -r .id)\"}")
+
+curl -s -X POST "http://127.0.0.1:4517/v1/threads/$(echo "$THREAD" | jq -r .id)/messages?wait=1" \
+  -H 'content-type: application/json' \
+  -d '{"text":"Hello Open-Skydive"}'
+```
+
+See `docs/API.md` for the full REST and event contract, and `/openapi.json` for the generated schema.
+
+## Configuration
+
+Environment variables are read in `src/config.ts`. The canonical prefix is `OPEN_SKYDIVE_*`; legacy `SKYDIVE_*` names are still accepted as fallbacks.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPEN_SKYDIVE_HOST` | `127.0.0.1` | Bind host |
+| `OPEN_SKYDIVE_PORT` / `PORT` | `4517` | Bind port |
+| `OPEN_SKYDIVE_HOME` | `~/.open-skydive` | Data directory (database, agent repos, master key, tmp) |
+| `OPEN_SKYDIVE_API_KEY` | _(empty)_ | Require `Authorization: Bearer <key>` on `/v1/*` |
+| `OPEN_SKYDIVE_CORS_ORIGIN` | `*` | CORS origin |
+| `OPEN_SKYDIVE_OPENCODE_URL` / `OPENCODE_SERVER_URL` | _(empty)_ | Explicit OpenCode server URL |
+| `OPEN_SKYDIVE_OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD` | _(empty)_ | Explicit OpenCode password |
+| `OPEN_SKYDIVE_OPENCODE_SPAWN` | `1` | Set `0` to disable spawning a managed OpenCode server |
+| `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` | _(empty)_ | Mistral key for transcription |
+| `OPEN_SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL |
+| `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | Default transcription model |
+| `OPEN_SKYDIVE_MAX_AUDIO_MB` | `100` | Max upload size for transcription |
+| `OPEN_SKYDIVE_TRANSCRIPTION_TIMEOUT_MS` | `180000` | Transcription request timeout |
+| `OPEN_SKYDIVE_DEBUG` | _(unset)_ | Log unhandled API errors |
+
+Data directory layout (`~/.open-skydive/`): `open-skydive.db` (SQLite with WAL), `master.key`, `agents/<agentId>/repo/`, and `tmp/`.
 
 ## Backend architecture
 
 ### Agents and git-versioned workspaces
 
-Each agent (`agt_...`) owns a git repository under `~/.skydive/agents/<id>/repo` that acts as its persistent "self":
+Each agent (`agt_...`) owns a git repository under `~/.open-skydive/agents/<id>/repo` that acts as its persistent "self":
 
 - `soul.md` — persona and standing instructions (editable, versioned).
 - `dreaming.md` — prompt for the periodic memory-reflection pass.
@@ -49,87 +145,53 @@ Each agent (`agt_...`) owns a git repository under `~/.skydive/agents/<id>/repo`
 - `AGENTS.md` and `opencode.json` — generated files kept in sync with the agent's profile.
 - `tools/` — custom tool definitions committed alongside the workspace.
 
-Every mutation is committed to the agent repository (`Skydive <agent@skydive.local>`), and the history can be inspected or restored (`gitLog`, `gitShow`, `gitRestore`).
+Every mutation is committed to the agent repository (`Open-Skydive <agent@open-skydive.local>`), and the history can be inspected or restored through the API.
 
 ### Harnesses
 
 Harnesses implement the `HarnessAdapter` contract (`src/harness/types.ts`): `probe()`, `send(ctx, prompt)`, `interrupt`, `replyPermission`, optional model listing and lifecycle hooks. During a run the adapter streams text, reasoning, tool calls, permissions, usage, acknowledgements, and session IDs through the `RunContext`.
 
-- **`opencode`** (default) — discovers a live OpenCode server in this order: explicit `SKYDIVE_OPENCODE_URL`, shared background service (`opencode service status` + `~/.config/opencode/service.json`), then spawns a managed `opencode serve` child on a free localhost port. It multiplexes a single SSE connection for events, tracks tool calls and permissions, reconciles active runs after reconnects, supports session reuse, and can read the active Mistral credential from OpenCode.
+- **`opencode`** (default) — discovers a live OpenCode server in this order: explicit `OPEN_SKYDIVE_OPENCODE_URL`, shared background service (`opencode service status` + `~/.config/opencode/service.json`), then spawns a managed `opencode serve` child on a free localhost port. It multiplexes a single SSE connection for events, tracks tool calls and permissions, reconciles active runs after reconnects, supports session reuse, and can read the active Mistral credential from OpenCode.
 - **`mock`** — deterministic in-process harness with configurable replies, chunk delays, reasoning, tool calls, permission prompts, failures, and asymmetric ack delays. Useful for tests, benchmarks, and UI development without spending tokens.
 
 ### Conversations, runs, and streaming
 
 - Threads (`thr_...`) group messages and carry kind/channel/parent/routine metadata.
 - Submitting a user message creates a run (`run_...`), an assistant message, and a `RunContext`; events are persisted per thread with a monotonic sequence number and fanned out to live subscribers.
-- Active runs stream deltas in memory (`setLiveMessageProvider`) and flush completed messages to SQLite. Runs track ack time, first-token time, duration, token usage, cost, and finish reason.
-- SSE endpoints (`attachThreadSse`, `attachGlobalSse`) support replay from `?since=` or `Last-Event-ID`, heartbeats, slow-consumer eviction, and global type filters.
-- Runs can be interrupted, permission requests answered (`respondPermission`), recovered on boot (`recoverRunsOnBoot`), and delegated to other agents in child threads (`delegateToAgent`) with optional wake-up of the parent thread.
-- Full-text search covers messages FTS5 (`searchMessages`) and memory (`searchMemory`).
+- Active runs stream deltas in memory and flush completed messages to SQLite. Runs track ack time, first-token time, duration, token usage, cost, and finish reason.
+- SSE endpoints support replay from `?since=` or `Last-Event-ID`, heartbeats, slow-consumer eviction, and global type filters.
+- Runs can be interrupted, permission requests answered, recovered on boot, and delegated to other agents in child threads with optional wake-up of the parent thread.
+- Full-text search covers messages (FTS5) and memory.
 
 ### Routines
 
-Routines schedule a prompt against an agent using:
-
-- 5-field cron expressions (names, ranges, steps, lists; timezone-aware through `Intl.DateTimeFormat`);
-- fixed intervals (`parseDurationMs`, e.g. `15m`, `2h`);
-- one-shot ISO timestamps.
-
-A single timer targets the earliest `next_run_at` (no polling). Each firing creates a `routine` thread and a normal run, tracked in `routine_firings`. On boot, overdue one-shot routines fire late, while missed recurring slots are recorded as `missed` and skipped to the next occurrence.
+Routines schedule a prompt against an agent using 5-field cron expressions (names, ranges, steps, lists; timezone-aware), fixed intervals (`15m`, `2h`), or one-shot ISO timestamps. A single timer targets the earliest `next_run_at` (no polling). Each firing creates a `routine` thread and a normal run, tracked in `routine_firings`. On boot, overdue one-shot routines fire late, while missed recurring slots are recorded as `missed` and skipped to the next occurrence.
 
 ### Secrets vault
 
-Secrets are stored per scope (`global`/`default` and `agent`/`<agentId>`) with names validated as environment variable identifiers, encrypted with AES-256-GCM. The 32-byte master key lives in `~/.skydive/master.key` (mode `0600`), generated on first use. `getAgentEnv()` merges global secrets with agent-specific overrides and injects them into the run environment. Secret values are never returned by listing APIs.
+Secrets are stored per scope (`global`/`default` and `agent`/`<agentId>`), names validated as environment variable identifiers, encrypted with AES-256-GCM. The 32-byte master key lives in `~/.open-skydive/master.key` (mode `0600`), generated on first use. `getAgentEnv()` merges global secrets with agent-specific overrides into the run environment. Secret values are write-only through the API.
 
 ### Audio transcription
 
-`src/audio.ts` proxies transcription requests to Mistral's Voxtral API (`/v1/audio/transcriptions`) with non-streaming and SSE streaming modes, optional language, diarization, context bias, timestamp granularities, temperature, and size limits (`SKYDIVE_MAX_AUDIO_MB`, default 100 MB). The Mistral key is resolved from, in order: environment, the encrypted vault (agent scope then global), or the active Mistral credential already connected in OpenCode.
+`src/audio.ts` proxies transcription requests to Mistral's Voxtral API (`/v1/audio/transcriptions`) with non-streaming and SSE streaming modes, optional language, diarization, context bias, timestamp granularities, temperature, and size limits. The Mistral key is resolved from: environment, the encrypted vault (agent then global), or the active Mistral credential already connected in OpenCode.
 
 ### Observability
 
-- **Feed** (`src/feed.ts`) — workspace activity log (agents, routines, runs, subagents) with retention trimming and live publication.
-- **Metrics** (`src/metrics.ts`) — HTTP route latency/error stats and run metrics: TTFT, duration, dispatch, throughput, token totals, DB size, memory, and subscriber counts.
+- **Feed** — workspace activity log (agents, routines, runs, subagents) with retention trimming and live publication.
+- **Metrics** — HTTP route latency/error stats and run metrics: TTFT, duration, dispatch, throughput, token totals, DB size, memory, subscriber counts.
 - **SSE** — thread-scoped and global event streams backed by SQLite replay.
-
-## Configuration
-
-All settings are optional environment variables read in `src/config.ts`:
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `SKYDIVE_HOST` | `127.0.0.1` | Bind host |
-| `SKYDIVE_PORT` / `PORT` | `4517` | Bind port |
-| `SKYDIVE_HOME` | `~/.skydive` | Data directory (DB, agent repos, master key, tmp) |
-| `SKYDIVE_API_KEY` | _(empty)_ | Optional backend API key |
-| `SKYDIVE_CORS_ORIGIN` | `*` | CORS origin |
-| `SKYDIVE_OPENCODE_URL` / `OPENCODE_SERVER_URL` | _(empty)_ | Explicit OpenCode server URL |
-| `SKYDIVE_OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD` | _(empty)_ | Explicit OpenCode password |
-| `SKYDIVE_OPENCODE_SPAWN` | `1` | Set `0` to disable spawning a managed OpenCode server |
-| `SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` | _(empty)_ | Mistral key for transcription |
-| `SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL |
-| `SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | Default transcription model |
-| `SKYDIVE_MAX_AUDIO_MB` | `100` | Max upload size for transcription |
-| `SKYDIVE_TRANSCRIPTION_TIMEOUT_MS` | `180000` | Transcription request timeout |
-
-Data directory layout (`~/.skydive/`): `skydive.db` (SQLite with WAL), `master.key`, `agents/<agentId>/repo/`, and `tmp/`.
-
-## Requirements and status
-
-- Node.js **24 or newer** (uses `node:sqlite`, native TypeScript type stripping, `AbortSignal.any`).
-- No npm dependencies; no build step for `src/`.
-- `package.json` declares the `skydive-server` bin and scripts (`start`, `dev`, `test`, `bench`, `doctor`). In this snapshot the backend core modules under `src/` and the assets/docs are present; the HTTP server entrypoint (`src/server.ts`), tests, benchmarks, and `scripts/doctor.ts` referenced by those scripts are not included yet. All modules in `src/` parse cleanly with Node 26.
 
 ## Logo assets and floating widget
 
-`skydive-logo.svg` is the 600 × 600 vector source (icy-blue cloud with 6 lobes plus a dark play triangle); `skydive-logo.png` is its 1024 × 1024 transparent export.
+`open-skydive-logo.svg` is the 600 × 600 vector source (icy-blue cloud with 6 lobes plus a dark play triangle); `open-skydive-logo.png` is its 1024 × 1024 transparent export.
 
-The logo was originally displayed on the desktop as a fixed, compact, frameless Wayland overlay via the Omarchy Shell plugin `skydive.logo`:
+The logo can be displayed on the desktop as a fixed, compact, frameless Wayland overlay via the Omarchy Shell plugin `skydive.logo`:
 
 - `~/.config/omarchy/plugins/skydive.logo/Service.qml`
 - `~/.config/omarchy/plugins/skydive.logo/manifest.json`
-- `~/.config/omarchy/plugins/skydive.logo/skydive-logo.png`
+- `~/.config/omarchy/plugins/skydive.logo/open-skydive-logo.png`
 
-It is enabled in `~/.config/omarchy/shell.json` with `plugins: [{ "id": "skydive.logo" }]`.
+Enable it in `~/.config/omarchy/shell.json` with `plugins: [{ "id": "skydive.logo" }]`.
 
 It is a transparent `wlr-layer-shell` surface (layer `overlay`), not a window:
 
@@ -138,7 +200,7 @@ It is a transparent `wlr-layer-shell` surface (layer `overlay`), not a window:
 - 94 px logo (~75 px visible);
 - logo in front, a 138 × 44 px "Listening" pill behind it;
 - 28 × 28 px stop button with a pixel-centered 10 × 10 px square; clicking toggles to "Paused" / a play button;
-- only the pill (explicit rounded shape) receives clicks; the logo and the rest of the surface pass clicks through without ever closing the window behind them.
+- only the pill (explicit rounded shape) receives clicks; the logo and the rest of the surface pass clicks through without closing the window behind them.
 
 Settings in `Service.qml`: `logoSize` (default 94), `pillWidth` / `pillHeight` (pill dimensions), `listening` (initial state: `true` = "Listening", `false` = "Paused").
 
@@ -146,10 +208,11 @@ To remove the widget, drop the `skydive.logo` entry from `plugins` in `~/.config
 
 ## Documentation
 
-- [`docs/computer-use-python.md`](docs/computer-use-python.md) — research on computer use in Python and a universal architecture (Linux / macOS / Windows / browser): ecosystem state, model APIs, security, and integration paths for Skydive.
+- [`docs/API.md`](docs/API.md) — REST API, streaming, and event reference.
+- [`docs/computer-use-python.md`](docs/computer-use-python.md) — research on computer use in Python and a universal architecture (Linux / macOS / Windows / browser): ecosystem state, model APIs, security, and integration paths for Open-Skydive.
 
 ## Security
 
 - This repository contains **no API keys, tokens, or credentials**.
-- Secrets are read from environment variables or stored encrypted at rest in `~/.skydive/skydive.db` using a locally generated master key; neither the database nor the master key belongs in version control (`.skydive/`, logs, and `node_modules/` are gitignored).
+- Secrets are read from environment variables or stored encrypted at rest in `~/.open-skydive/open-skydive.db` using a locally generated master key; neither the database nor the master key belongs in version control (`.skydive/`, `.open-skydive/`, `.env`, keys, logs, and `node_modules/` are gitignored).
 - Agent workspaces are local git repositories intended to stay on the machine; review their contents before sharing them anywhere.

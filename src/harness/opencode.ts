@@ -325,7 +325,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ready,
       version: this.version || undefined,
       detail: ready ? `connected to ${this.baseUrl}${this.version ? ` (OpenCode ${this.version})` : ''}` : this.lastError || 'not connected',
-      hint: ready ? undefined : 'Start OpenCode (`opencode serve`) or let the backend spawn a managed server (SKYDIVE_OPENCODE_SPAWN=1).',
+      hint: ready ? undefined : 'Start OpenCode (`opencode serve`) or let the backend spawn a managed server (OPEN_SKYDIVE_OPENCODE_SPAWN=1).',
       loadsWorkspaceInstructions: true,
       capabilities: ['streaming', 'reasoning', 'tools', 'permissions', 'interrupt', 'sessions', 'models', 'skills', 'mcp', 'subagents'],
     };

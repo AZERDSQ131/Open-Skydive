@@ -44,7 +44,7 @@ async function main(): Promise<void> {
 
   const oc = harnessReport.harnesses.find((h) => h.key === 'opencode');
   const lines = [
-    `skydive-backend v${CONFIG.version}`,
+    `open-skydive-backend v${CONFIG.version}`,
     `  listening   http://${CONFIG.host}:${CONFIG.port}`,
     `  home        ${paths.home}`,
     `  database    ${paths.db}`,
@@ -65,7 +65,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`\n[skydive] ${signal} received, shutting down…`);
+    console.log(`\n[open-skydive] ${signal} received, shutting down…`);
     stopScheduler();
     await shutdownHarnesses();
     server.close(() => {
@@ -85,6 +85,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[skydive] fatal:', err);
+  console.error('[open-skydive] fatal:', err);
   process.exit(1);
 });

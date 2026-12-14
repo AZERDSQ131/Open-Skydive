@@ -9,6 +9,9 @@ import {
   ensureAgentRepo,
   gitHead,
   gitLog,
+  listMemoryFiles,
+  listRepoTree,
+  listSkills,
   readMcpConfig,
   readSoul,
   refreshGeneratedFiles,
@@ -81,6 +84,9 @@ export function serializeAgent(row: AgentRow, opts: { detail?: boolean } = {}): 
     base.mcp = readMcpConfig(row.id);
     base.repoDir = agentRepoDir(row.id);
     base.workspace = agentRepoDir(row.id);
+    base.skills = listSkills(row.id);
+    base.memoryFiles = listMemoryFiles(row.id).length;
+    base.repoTree = listRepoTree(row.id);
     base.activeRuns = dbGet<{ n: number }>("SELECT COUNT(*) AS n FROM runs WHERE agent_id = ? AND status = 'running'", row.id)?.n || 0;
     base.threads = dbGet<{ n: number }>('SELECT COUNT(*) AS n FROM threads WHERE agent_id = ? AND archived = 0', row.id)?.n || 0;
     base.lastActivityAt =

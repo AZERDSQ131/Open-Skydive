@@ -1,14 +1,14 @@
 {
-  "name": "skydive-backend",
+  "name": "open-skydive-backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Skydive-style agent backend with pluggable harnesses (OpenCode, Hermes, OpenClaw, generic CLI, mock). Zero runtime dependencies. Node >= 24.",
+  "description": "Open-Skydive — open-source, local-first computer-use agent backend with pluggable harnesses (OpenCode, mock), git-versioned agent workspaces, memory, routines, streaming events, and voice transcription. Zero runtime dependencies. Node >= 24.",
   "engines": {
     "node": ">=24"
   },
   "bin": {
-    "skydive-server": "./src/server.ts"
+    "open-skydive-server": "./src/server.ts"
   },
   "scripts": {
     "start": "node src/server.ts",

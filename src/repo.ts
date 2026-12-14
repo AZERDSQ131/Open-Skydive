@@ -55,7 +55,7 @@ Reply with a short summary of what you consolidated.
 `;
 
 const REPO_TEMPLATE_INDEX_TS = `// Agent harness entrypoint (optional).
-// Each Skydive agent is backed by this git repository ("the self").
+// Each Open-Skydive agent is backed by this git repository ("the self").
 // The backend drives the agent through its configured harness (OpenCode, Hermes,
 // OpenClaw, or any CLI). This file is reserved for custom entrypoints and tools.
 export {};
@@ -121,10 +121,10 @@ async function git(agentId: string, args: string[], opts: { allowFail?: boolean 
       env: {
         ...process.env,
         GIT_TERMINAL_PROMPT: '0',
-        GIT_AUTHOR_NAME: 'Skydive',
-        GIT_AUTHOR_EMAIL: 'agent@skydive.local',
-        GIT_COMMITTER_NAME: 'Skydive',
-        GIT_COMMITTER_EMAIL: 'agent@skydive.local',
+        GIT_AUTHOR_NAME: 'Open-Skydive',
+        GIT_AUTHOR_EMAIL: 'agent@open-skydive.local',
+        GIT_COMMITTER_NAME: 'Open-Skydive',
+        GIT_COMMITTER_EMAIL: 'agent@open-skydive.local',
       },
     });
     return { stdout, stderr, code: 0 };
@@ -140,7 +140,7 @@ async function gitInit(agentId: string): Promise<void> {
   const dir = agentRepoDir(agentId);
   if (!existsSync(join(dir, '.git'))) {
     await git(agentId, ['init', '-q', '-b', 'main'], { allowFail: true });
-    await git(agentId, ['-c', 'user.name=Skydive', '-c', 'user.email=agent@skydive.local', 'commit', '-q', '--allow-empty', '-m', 'skydive: initialise agent repository'], { allowFail: true });
+    await git(agentId, ['-c', 'user.name=Open-Skydive', '-c', 'user.email=agent@open-skydive.local', 'commit', '-q', '--allow-empty', '-m', 'open-skydive: initialise agent repository'], { allowFail: true });
   }
 }
 
@@ -176,8 +176,8 @@ export async function gitCommit(agentId: string, message: string): Promise<{ com
       const diff = await git(agentId, ['diff', '--cached', '--quiet'], { allowFail: true });
       if (diff.code === 0) return { committed: false };
       await git(agentId, [
-        '-c', 'user.name=Skydive',
-        '-c', 'user.email=agent@skydive.local',
+        '-c', 'user.name=Open-Skydive',
+        '-c', 'user.email=agent@open-skydive.local',
         '-c', 'commit.gpgsign=false',
         'commit', '-q', '--no-verify', '-m', message,
       ]);
@@ -231,8 +231,8 @@ export async function gitRestore(agentId: string, sha: string, message = ''): Pr
     await git(agentId, ['checkout', sha, '--', '.']);
     await git(agentId, ['add', '-A']);
     await git(agentId, [
-      '-c', 'user.name=Skydive', '-c', 'user.email=agent@skydive.local', '-c', 'commit.gpgsign=false',
-      'commit', '-q', '--no-verify', '--allow-empty', '-m', message || `skydive: restore ${sha.slice(0, 10)}`,
+      '-c', 'user.name=Open-Skydive', '-c', 'user.email=agent@open-skydive.local', '-c', 'commit.gpgsign=false',
+      'commit', '-q', '--no-verify', '--allow-empty', '-m', message || `open-skydive: restore ${sha.slice(0, 10)}`,
     ]);
     const head = (await git(agentId, ['rev-parse', 'HEAD'])).stdout.trim();
     return { sha: head };
