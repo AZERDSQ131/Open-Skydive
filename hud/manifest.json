@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "skydive.logo",
   "name": "Skydive HUD",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "local",
-  "description": "HUD Skydive minimaliste : logo fixe, pastille Listening et fenêtre Modèles avec bouton Enregistrer.",
+  "description": "HUD Open-Skydive : logo fixe, pastille Listening et mini tableau de bord (API Mistral, modèle Voxtral, statistiques).",
   "kinds": ["service"],
   "entryPoints": {
     "service": "Service.qml"

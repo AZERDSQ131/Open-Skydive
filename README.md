@@ -219,19 +219,20 @@ It is a transparent `wlr-layer-shell` surface (layer `overlay`), not a client wi
 - 28 × 28 px black stop button with a pixel-centered 10 × 10 px off-white square; clicking toggles "Listening" ↔ "Paused" and nothing else;
 - only the pill's rounded rectangle receives clicks; the logo and the rest of the surface pass clicks through.
 
-Clicking the pill (outside the stop button) opens a minimal **Modèles** overlay styled with the pill's warm-beige palette (no blue):
+Clicking the pill (outside the stop button) opens a compact, OpenAI-like **Tableau de bord** styled with the pill's warm-beige palette (no blue). It requires the local backend (`npm start`, default `http://127.0.0.1:4517`; override with `OPEN_SKYDIVE_URL`):
 
-- **Modèle d'IA** — searchable list of all models reported by `opencode models`, with provider filters;
-- **Transcription en direct** — Mistral Voxtral models exposed by the backend (`src/audio.ts`);
-- the footer has a single **Enregistrer** button: it saves both selections to `~/.config/skydive/settings.json` and hides the window;
-- **✕**, **Escape**, or clicking the dimmed backdrop hides the window and discards unsaved changes;
-- the floating widget is shown/hidden with `Super + Shift + Alt + S` (or `omarchy-shell skydive.logo toggleWidget`), and the Models overlay opens with `Super + Shift + Alt + O` (or `omarchy-shell skydive.logo openSettings`).
+- **API Mistral** — masked key field, live connection state and key source (`OpenCode`, encrypted vault, environment, or none); **Enregistrer** stores a typed key through `PUT /v1/secrets/MISTRAL_API_KEY` (AES-256-GCM vault), and `Retirer la clé` deletes it from the vault;
+- **Modèle de transcription** — the Mistral Voxtral catalog from `/v1/status` (`voxtral-mini-transcribe-3`, `voxtral-small-transcribe-3`, `voxtral-mini-latest`);
+- **Statistiques** — seven-day Runs, Tokens, TTFT latency and Cost tiles, a seven-day token activity bar chart, plus workspace counts (agents, threads, routines, active runs) and audio API calls, latency and memory;
+- data refreshes on open, every 15 s, with the refresh icon, and after key changes; when the backend is offline the chip reads `Backend hors ligne` and KPI values show `—`;
+- the footer has a single **Enregistrer** button (no “Masquer” buttons): it saves the Mistral key if typed, applies the chosen Voxtral model to `~/.config/skydive/settings.json`, and hides the window; **✕**, **Escape**, or clicking the dimmed backdrop hides it and discards drafts;
+- the floating widget is shown/hidden with `Super + Shift + Alt + S` (or `omarchy-shell skydive.logo toggleWidget`), and the dashboard opens with `Super + Shift + Alt + O` (or `omarchy-shell skydive.logo openSettings`).
 
-See [`hud/README.md`](hud/README.md) for controls, settings schema, IPC commands, shortcuts and design notes. To remove the plugin, drop `skydive.logo` from `plugins` in `~/.config/omarchy/shell.json` and run `omarchy restart shell`.
+See [`hud/README.md`](hud/README.md) for backend endpoints, controls, settings schema, IPC commands, shortcuts and design notes. To remove the plugin, drop `skydive.logo` from `plugins` in `~/.config/omarchy/shell.json` and run `omarchy restart shell`.
 
 ## Documentation
 
-- [`hud/README.md`](hud/README.md) — floating HUD, Listening pill, Models window, shortcuts, IPC and settings.
+- [`hud/README.md`](hud/README.md) — floating HUD, Listening pill, Mistral/model/stats dashboard, backend wiring, shortcuts and IPC.
 - [`docs/API.md`](docs/API.md) — REST API, streaming, and event reference.
 - [`docs/computer-use-python.md`](docs/computer-use-python.md) — research on computer use in Python and a universal architecture (Linux / macOS / Windows / browser): ecosystem state, model APIs, security, and integration paths for Open-Skydive.
 

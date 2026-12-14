@@ -8,9 +8,10 @@ import Quickshell.Wayland
 import qs.Commons as Commons
 import qs.Ui
 
-// Skydive HUD : petit logo fixe + pastille "Listening" + fenêtre de sélection
-// des modèles (IA et transcription en direct). Le tout vit dans une unique
-// surface layer-shell ; aucune fenêtre cliente n'est créée.
+// Open-Skydive HUD : logo fixe + pastille "Listening" + mini tableau de bord.
+// Le tableau de bord regroupe l'API Mistral, le choix du modèle Voxtral et les
+// statistiques live du backend local (http://127.0.0.1:4517). Aucune fenêtre
+// cliente n'est créée : tout vit dans des surfaces layer-shell.
 Item {
   id: root
 
@@ -21,53 +22,74 @@ Item {
   property bool settingsOpen: false
   property bool widgetHidden: false
 
-  // Sélection en cours dans la fenêtre (brouillon) et sélection enregistrée.
-  property string aiModel: "opencode-go/deepseek-v4.1-flash"
+  // Modèle de transcription : brouillon dans la fenêtre, puis enregistré.
   property string transcriptionModel: "voxtral-mini-transcribe-3"
-  property string savedAiModel: "opencode-go/deepseek-v4.1-flash"
   property string savedTranscriptionModel: "voxtral-mini-transcribe-3"
+  // Conservé pour la compatibilité de settings.json (sélection IA retirée de la fenêtre).
+  property string aiModel: "opencode-go/deepseek-v4.1-flash"
+  property string savedAiModel: "opencode-go/deepseek-v4.1-flash"
+
   readonly property string configDir: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/skydive"
   readonly property string configPath: configDir + "/settings.json"
+  readonly property string backendBase: (Quickshell.env("OPEN_SKYDIVE_URL") || Quickshell.env("SKYDIVE_BACKEND_URL") || "http://127.0.0.1:4517").replace(/\/+$/, "")
+  readonly property string backendDisplay: backendBase.replace(/^https?:\/\//, "")
 
-  // Catalogue des modèles
-  property var aiModels: []
-  property var providers: ["Tous"]
-  property string providerFilter: "Tous"
-  property string searchText: ""
-  property var filteredModels: []
-  property bool modelsLoaded: false
-  property bool modelsFromCli: false
-
-  // Catalogue local de secours si `opencode models` n'est pas disponible.
-  readonly property var fallbackAiModels: [
-    { id: "opencode-go/deepseek-v4.1-flash", provider: "opencode-go", name: "deepseek-v4.1-flash" },
-    { id: "opencode-go/claude-haiku-5-5", provider: "opencode-go", name: "claude-haiku-5-5" },
-    { id: "opencode-go/gpt-5.6-luna", provider: "opencode-go", name: "gpt-5.6-luna" },
-    { id: "opencode-go/gemini-4-argon", provider: "opencode-go", name: "gemini-4-argon" },
-    { id: "mistral/mistral-large-latest", provider: "mistral", name: "mistral-large-latest" },
-    { id: "mistral/voxtral-small-latest", provider: "mistral", name: "voxtral-small-latest" },
-    { id: "opencode/big-pickle", provider: "opencode", name: "big-pickle" },
-    { id: "deepseek/deepseek-v4-pro", provider: "deepseek", name: "deepseek-v4-pro" }
+  // Catalogue local (remplacé par celui du backend dès qu'il répond).
+  property var transcriptionModels: [
+    { id: "voxtral-mini-transcribe-3", name: "Voxtral Mini Transcribe 3", hint: "Rapide et précis, recommandé pour le temps réel" },
+    { id: "voxtral-small-transcribe-3", name: "Voxtral Small Transcribe 3", hint: "Qualité supérieure, un peu plus lent" },
+    { id: "voxtral-mini-latest", name: "Voxtral Mini (latest)", hint: "Alias historique, compatibilité" }
   ]
 
-  // Modèles de transcription temps réel exposés par le backend Skydive (Mistral Voxtral).
-  readonly property var transcriptionModels: [
-    {
-      id: "voxtral-mini-transcribe-3",
-      name: "Voxtral Mini Transcribe 3",
-      hint: "Rapide et précis, recommandé pour le temps réel"
-    },
-    {
-      id: "voxtral-small-transcribe-3",
-      name: "Voxtral Small Transcribe 3",
-      hint: "Qualité supérieure, un peu plus lent"
-    },
-    {
-      id: "voxtral-mini-latest",
-      name: "Voxtral Mini (latest)",
-      hint: "Alias historique, compatibilité"
-    }
-  ]
+  // Données du backend Open-Skydive
+  property bool backendOnline: false
+  property bool backendLoading: false
+  property bool refreshAgain: false
+  property var backendCounts: ({ agents: 0, threads: 0, routines: 0, activeRuns: 0 })
+  property bool mistralConfigured: false
+  property string mistralSource: "none"
+  property string mistralDefaultModel: "voxtral-mini-transcribe-3"
+  property string transcriptionEndpoint: "/v1/audio/transcriptions"
+  property int maxAudioBytes: 104857600
+  property bool mistralStreaming: true
+  property bool vaultHasMistralKey: false
+
+  property var usageTotals: ({ runs: 0, failed: 0, inputTokens: 0, outputTokens: 0, cost: 0, ttftMsAvg: null })
+  property var dailySeries: []
+  property double chartMax: 1
+  property double chartTotal: 0
+
+  property double rssBytes: 0
+  property double dbBytes: 0
+  property int audioCalls: 0
+  property double audioAvgMs: 0
+  property string lastUpdatedLabel: ""
+
+  property string keyInput: ""
+  property string apiError: ""
+  property string apiNotice: ""
+  property bool saving: false
+  property bool deletingKey: false
+
+  readonly property string mistralSourceText: {
+    if (root.mistralSource === "vault") return "Coffre Open-Skydive"
+    if (root.mistralSource === "opencode") return "OpenCode"
+    if (root.mistralSource === "env") return "Variable d'environnement"
+    return "Aucune clé"
+  }
+  readonly property string mistralStatusText: {
+    if (!root.backendOnline) return "Backend hors ligne"
+    return root.mistralConfigured ? "Connectée · " + root.mistralSourceText : "Non configurée"
+  }
+  readonly property string apiHintText: {
+    if (root.apiError !== "") return root.apiError
+    if (root.apiNotice !== "") return root.apiNotice
+    if (!root.backendOnline) return "Backend hors ligne — lancez Open-Skydive sur " + root.backendDisplay
+    if (root.vaultHasMistralKey) return "Clé stockée chiffrée dans le coffre local (AES-256-GCM)."
+    if (root.mistralConfigured) return "Clé active via " + root.mistralSourceText + " ; aucune clé dans le coffre."
+    return "Aucune clé Mistral. Collez-la ci-dessus puis cliquez sur Enregistrer."
+  }
+  readonly property color apiHintColor: root.apiError !== "" ? "#8a3b3b" : root.apiNotice !== "" ? "#392d40" : "#6e5e66"
 
   // Dimensions du widget flottant (identiques à la version validée).
   readonly property int widgetWidth: 168
@@ -78,11 +100,63 @@ Item {
   readonly property int pillHeight: 44
   readonly property int pillY: 112
 
+  // ------------------------------------------------------------------ helpers
+
+  function parseJsonSafe(raw) {
+    try { return JSON.parse(String(raw || "")) } catch (e) { return null }
+  }
+
+  function pad2(n) { return String(n).length < 2 ? "0" + n : String(n) }
+
+  function localTimeLabel() {
+    var d = new Date()
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes())
+  }
+
+  function fmtNumber(v) {
+    var n = Math.round(Number(v) || 0)
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f")
+  }
+
+  function fmtCompact(v) {
+    var n = Number(v) || 0
+    if (n >= 1000000) return (n / 1000000).toFixed(1).replace(".", ",") + "\u202fM"
+    if (n >= 10000) return (n / 1000).toFixed(1).replace(".", ",") + "\u202fk"
+    return fmtNumber(n)
+  }
+
+  function fmtMs(v) {
+    if (v === null || v === undefined) return "—"
+    var n = Number(v)
+    if (!(n > 0)) return "—"
+    if (n >= 1000) return (n / 1000).toFixed(1).replace(".", ",") + "\u202fs"
+    return Math.round(n) + "\u202fms"
+  }
+
+  function fmtCost(v) {
+    var n = Number(v) || 0
+    if (n === 0) return "0,00\u202f$"
+    if (n < 0.01) return n.toFixed(4).replace(".", ",") + "\u202f$"
+    return n.toFixed(2).replace(".", ",") + "\u202f$"
+  }
+
+  function fmtBytes(v) {
+    var n = Number(v) || 0
+    if (n >= 1073741824) return (n / 1073741824).toFixed(1).replace(".", ",") + "\u202fGo"
+    if (n >= 1048576) return Math.round(n / 1048576) + "\u202fMo"
+    if (n >= 1024) return Math.round(n / 1024) + "\u202fKo"
+    return Math.round(n) + "\u202fo"
+  }
+
+  function fmtAudioLimit(v) {
+    var n = Number(v) || 0
+    return n > 0 ? Math.round(n / 1048576) + "\u202fMo max" : "—"
+  }
+
   // ------------------------------------------------------------------ actions
 
   function applySettingsText(raw) {
-    var parsed = null
-    try { parsed = JSON.parse(String(raw || "")) } catch (e) { parsed = null }
+    var parsed = parseJsonSafe(raw)
     if (!parsed || typeof parsed !== "object") return
     if (typeof parsed.aiModel === "string" && parsed.aiModel.trim() !== "") {
       root.savedAiModel = parsed.aiModel.trim()
@@ -104,40 +178,34 @@ Item {
     }, null, 2) + "\n")
   }
 
-  function selectAiModel(id) {
-    var value = String(id || "")
-    if (value === "") return
-    root.aiModel = value
-  }
-
   function selectTranscriptionModel(id) {
     var value = String(id || "")
     if (value === "") return
     root.transcriptionModel = value
   }
 
-  // Bouton « Enregistrer » : applique les deux sélections puis masque la fenêtre.
+  // Bouton « Enregistrer » : enregistre la clé Mistral si saisie, applique le
+  // modèle choisi, puis masque la fenêtre.
   function saveSettings() {
-    root.savedAiModel = root.aiModel
     root.savedTranscriptionModel = root.transcriptionModel
     root.persist()
     root.settingsOpen = false
   }
 
   function discardDraft() {
-    root.aiModel = root.savedAiModel
     root.transcriptionModel = root.savedTranscriptionModel
   }
 
   function openSettings() {
     root.discardDraft()
+    root.keyInput = ""
+    if (typeof apiKeyField !== "undefined") apiKeyField.text = ""
+    root.apiError = ""
+    root.apiNotice = ""
     root.settingsOpen = true
-    if (!modelsProcess.running) modelsProcess.running = true
+    root.refreshBackend()
     Qt.callLater(function() {
-      if (root.settingsOpen) {
-        keyScope.forceActiveFocus()
-        root.revealSelectedModel()
-      }
+      if (root.settingsOpen) keyScope.forceActiveFocus()
     })
   }
 
@@ -170,70 +238,164 @@ Item {
     root.persist()
   }
 
-  // ------------------------------------------------------------ modèle listing
-
-  function rebuildFiltered() {
-    var query = root.searchText.trim().toLowerCase()
-    var out = []
-    for (var i = 0; i < root.aiModels.length; i++) {
-      var m = root.aiModels[i]
-      if (root.providerFilter !== "Tous" && m.provider !== root.providerFilter) continue
-      if (query !== "" && String(m.id).toLowerCase().indexOf(query) === -1) continue
-      out.push(m)
+  function saveAll() {
+    if (root.saving) return
+    root.apiError = ""
+    root.apiNotice = ""
+    var key = String(root.keyInput || "").trim()
+    if (key === "") {
+      root.saveSettings()
+      return
     }
-    root.filteredModels = out
+    if (!root.backendOnline) {
+      root.apiError = "Backend hors ligne : impossible d'enregistrer la clé Mistral."
+      return
+    }
+    root.saving = true
+    putSecretProcess.command = [
+      "curl", "-fsS", "--max-time", "8", "-X", "PUT",
+      "-H", "Content-Type: application/json",
+      "--data-binary", JSON.stringify({ value: key }),
+      root.backendBase + "/v1/secrets/MISTRAL_API_KEY"
+    ]
+    putSecretProcess.running = true
   }
 
-  function revealSelectedModel() {
-    if (!modelList || root.filteredModels.length === 0) return
-    for (var i = 0; i < root.filteredModels.length; i++) {
-      if (root.filteredModels[i].id === root.aiModel) {
-        modelList.positionViewAtIndex(i, ListView.Center)
-        return
+  function removeVaultKey() {
+    if (root.deletingKey) return
+    if (!root.backendOnline) {
+      root.apiError = "Backend hors ligne : impossible de retirer la clé."
+      return
+    }
+    root.apiError = ""
+    root.apiNotice = ""
+    root.deletingKey = true
+    deleteSecretProcess.running = true
+  }
+
+  // ------------------------------------------------------------ backend data
+
+  function buildDailySeries(daily) {
+    var byDay = ({})
+    var rows = Array.isArray(daily) ? daily : []
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i] || {}
+      var k = String(r.day || "")
+      if (k === "") continue
+      if (!byDay[k]) byDay[k] = { tokens: 0, runs: 0 }
+      byDay[k].tokens += (Number(r.inputTokens) || 0) + (Number(r.outputTokens) || 0)
+      byDay[k].runs += Number(r.runs) || 0
+    }
+    var names = ["di", "lu", "ma", "me", "je", "ve", "sa"]
+    var now = new Date()
+    var out = []
+    var maxV = 1
+    var total = 0
+    for (var back = 6; back >= 0; back--) {
+      var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back)
+      var key = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
+      var rec = byDay[key] || { tokens: 0, runs: 0 }
+      total += rec.tokens
+      if (rec.tokens > maxV) maxV = rec.tokens
+      out.push({ day: key, label: names[d.getDay()], tokens: rec.tokens, runs: rec.runs, isToday: back === 0 })
+    }
+    root.chartMax = maxV
+    root.chartTotal = total
+    root.dailySeries = out
+  }
+
+  function applyBackendStatus(raw) {
+    var j = parseJsonSafe(raw)
+    if (!j || !j.ok) return
+    root.backendOnline = true
+    var c = j.counts || {}
+    root.backendCounts = {
+      agents: Number(c.agents) || 0,
+      threads: Number(c.threads) || 0,
+      routines: Number(c.routines) || 0,
+      activeRuns: Number(c.activeRuns) || 0
+    }
+    var tr = j.transcription || {}
+    root.mistralConfigured = tr.configured === true
+    root.mistralSource = String(tr.source || "none")
+    root.mistralDefaultModel = String(tr.defaultModel || "voxtral-mini-transcribe-3")
+    root.mistralStreaming = tr.streaming !== false
+    root.transcriptionEndpoint = String(tr.endpoint || "/v1/audio/transcriptions")
+    root.maxAudioBytes = Number(tr.maxAudioBytes) || 104857600
+    if (Array.isArray(tr.models) && tr.models.length > 0) {
+      var hints = {
+        "voxtral-mini-transcribe-3": "Rapide et précis, recommandé pour le temps réel",
+        "voxtral-small-transcribe-3": "Qualité supérieure, un peu plus lent",
+        "voxtral-mini-latest": "Alias historique, compatibilité"
       }
+      var list = []
+      for (var i = 0; i < tr.models.length; i++) {
+        var m = tr.models[i] || {}
+        var id = String(m.id || "")
+        if (id === "") continue
+        list.push({
+          id: id,
+          name: String(m.name || id),
+          hint: hints[id] || String(m.hint || "")
+        })
+      }
+      if (list.length > 0) root.transcriptionModels = list
     }
-    modelList.contentY = 0
+    root.backendLoading = false
+    if (root.apiError.indexOf("Backend hors ligne") !== -1) root.apiError = ""
+    root.lastUpdatedLabel = root.localTimeLabel()
   }
 
-  function applyModels(raw) {
-    var lines = String(raw || "").split("\n")
-    var seen = ({})
-    var out = []
-    for (var i = 0; i < lines.length; i++) {
-      var line = lines[i].trim()
-      if (!line || line.indexOf("/") <= 0) continue
-      if (seen[line]) continue
-      seen[line] = true
-      var slash = line.indexOf("/")
-      out.push({
-        id: line,
-        provider: line.slice(0, slash),
-        name: line.slice(slash + 1)
-      })
+  function applyUsage(raw) {
+    var j = parseJsonSafe(raw)
+    if (!j) return
+    var t = j.totals || {}
+    root.usageTotals = {
+      runs: Number(t.runs) || 0,
+      failed: Number(t.failed) || 0,
+      inputTokens: Number(t.inputTokens) || 0,
+      outputTokens: Number(t.outputTokens) || 0,
+      cost: Number(t.cost) || 0,
+      ttftMsAvg: (t.ttftMsAvg === null || t.ttftMsAvg === undefined) ? null : Number(t.ttftMsAvg)
     }
-    root.modelsFromCli = out.length > 0
-    if (out.length === 0) out = root.fallbackAiModels.slice()
+    root.buildDailySeries(j.daily || [])
+  }
 
-    var order = ["opencode-go", "mistral", "opencode", "deepseek"]
-    out.sort(function(a, b) {
-      var ia = order.indexOf(a.provider)
-      var ib = order.indexOf(b.provider)
-      if (ia < 0) ia = 99
-      if (ib < 0) ib = 99
-      if (ia !== ib) return ia - ib
-      if (a.provider !== b.provider) return a.provider.localeCompare(b.provider)
-      return a.name.localeCompare(b.name)
-    })
+  function applyMetrics(raw) {
+    var j = parseJsonSafe(raw)
+    if (!j) return
+    root.rssBytes = Number(j.rssBytes) || 0
+    root.dbBytes = Number(j.dbBytes) || 0
+    var routes = (j.http && j.http.routes) || ({})
+    var r = routes["POST /v1/audio/transcriptions"] || ({})
+    root.audioCalls = Number(r.count) || 0
+    root.audioAvgMs = Number(r.avgMs) || 0
+  }
 
-    var providerList = ["Tous"]
-    for (var j = 0; j < out.length; j++) {
-      if (providerList.indexOf(out[j].provider) === -1) providerList.push(out[j].provider)
+  function applySecrets(raw) {
+    var j = parseJsonSafe(raw)
+    if (!j || !Array.isArray(j.data)) return
+    var has = false
+    for (var i = 0; i < j.data.length; i++) {
+      var item = j.data[i]
+      var name = (typeof item === "string") ? item : String((item && item.name) || "")
+      if (name === "MISTRAL_API_KEY") has = true
     }
-    root.aiModels = out
-    root.providers = providerList
-    root.modelsLoaded = true
-    root.rebuildFiltered()
-    Qt.callLater(root.revealSelectedModel)
+    root.vaultHasMistralKey = has
+  }
+
+  function refreshBackend() {
+    if (statusProcess.running || usageProcess.running || metricsProcess.running || secretsProcess.running) {
+      root.refreshAgain = true
+      refreshRetryTimer.restart()
+      return
+    }
+    root.refreshAgain = false
+    root.backendLoading = true
+    statusProcess.running = true
+    usageProcess.running = true
+    metricsProcess.running = true
+    secretsProcess.running = true
   }
 
   // ------------------------------------------------------------------ services
@@ -241,22 +403,7 @@ Item {
   Process {
     id: ensureDirProcess
     command: ["mkdir", "-p", root.configDir]
-    onExited: {
-      settingsFile.reload()
-      if (!modelsProcess.running) modelsProcess.running = true
-    }
-  }
-
-  Process {
-    id: modelsProcess
-    command: ["opencode", "models"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.applyModels(text)
-    }
-    stderr: StdioCollector {
-      waitForEnd: true
-    }
+    onExited: settingsFile.reload()
   }
 
   FileView {
@@ -269,6 +416,114 @@ Item {
     onFileChanged: reload()
   }
 
+  Timer {
+    interval: 15000
+    repeat: true
+    running: root.settingsOpen
+    onTriggered: root.refreshBackend()
+  }
+
+  Timer {
+    id: refreshRetryTimer
+    interval: 160
+    repeat: true
+    running: root.refreshAgain
+    onTriggered: {
+      if (!statusProcess.running && !usageProcess.running && !metricsProcess.running && !secretsProcess.running) {
+        root.refreshAgain = false
+        refreshRetryTimer.stop()
+        root.refreshBackend()
+      }
+    }
+  }
+
+  Process {
+    id: statusProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/status"]
+    stdout: StdioCollector { id: statusStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyBackendStatus(statusStdout.text)
+      else {
+        root.backendOnline = false
+        root.backendLoading = false
+      }
+    }
+  }
+
+  Process {
+    id: usageProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/usage?days=7"]
+    stdout: StdioCollector { id: usageStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyUsage(usageStdout.text)
+    }
+  }
+
+  Process {
+    id: metricsProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/metrics"]
+    stdout: StdioCollector { id: metricsStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyMetrics(metricsStdout.text)
+    }
+  }
+
+  Process {
+    id: secretsProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/secrets"]
+    stdout: StdioCollector { id: secretsStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applySecrets(secretsStdout.text)
+    }
+  }
+
+  Process {
+    id: putSecretProcess
+    command: []
+    stdout: StdioCollector { id: putSecretStdout; waitForEnd: true }
+    stderr: StdioCollector { id: putSecretStderr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.saving = false
+      if (exitCode === 0) {
+        root.keyInput = ""
+        if (typeof apiKeyField !== "undefined") apiKeyField.text = ""
+        root.apiError = ""
+        root.apiNotice = "Clé enregistrée"
+        root.refreshBackend()
+        root.saveSettings()
+      } else {
+        var raw = String(putSecretStdout.text || "").trim()
+        var msg = "Impossible d'enregistrer la clé Mistral."
+        var parsed = root.parseJsonSafe(raw)
+        if (parsed && parsed.error && parsed.error.message) msg = String(parsed.error.message)
+        else if (raw !== "") msg = raw.slice(0, 140)
+        else if (!root.backendOnline) msg = "Backend hors ligne : impossible d'enregistrer la clé."
+        root.apiError = msg
+      }
+    }
+  }
+
+  Process {
+    id: deleteSecretProcess
+    command: ["curl", "-fsS", "--max-time", "8", "-X", "DELETE", root.backendBase + "/v1/secrets/MISTRAL_API_KEY"]
+    stdout: StdioCollector { id: deleteSecretStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      root.deletingKey = false
+      if (exitCode === 0) {
+        root.apiError = ""
+        root.apiNotice = "Clé retirée du coffre"
+        root.refreshBackend()
+      } else {
+        root.apiError = "Impossible de retirer la clé du coffre."
+      }
+    }
+  }
+
   Commons.ShellIpc {
     target: "skydive.logo"
     function toggleWidget(): void { root.toggleWidget() }
@@ -277,24 +532,28 @@ Item {
     function openSettings(): void { root.openSettings() }
     function closeSettings(): void { root.closeSettings() }
     function toggleSettings(): void { root.toggleSettings() }
-    function selectAiModel(id: string): void { root.selectAiModel(id) }
     function selectTranscriptionModel(id: string): void { root.selectTranscriptionModel(id) }
     function saveSettings(): void { root.saveSettings() }
+    function refreshBackend(): void { root.refreshBackend() }
+    function saveApiKey(key: string): void { root.keyInput = String(key || ""); root.saveAll() }
+    function removeVaultKey(): void { root.removeVaultKey() }
     function status(): string {
       return JSON.stringify({
         widgetHidden: root.widgetHidden,
         settingsOpen: root.settingsOpen,
         listening: root.listening,
-        aiModel: root.aiModel,
         transcriptionModel: root.transcriptionModel,
-        savedAiModel: root.savedAiModel,
-        savedTranscriptionModel: root.savedTranscriptionModel
+        savedTranscriptionModel: root.savedTranscriptionModel,
+        backendOnline: root.backendOnline,
+        mistralConfigured: root.mistralConfigured,
+        mistralSource: root.mistralSource
       })
     }
   }
 
   Component.onCompleted: {
     ensureDirProcess.running = true
+    root.refreshBackend()
   }
 
   // ------------------------------------------------------- widget flottant
@@ -481,7 +740,7 @@ Item {
     }
   }
 
-  // --------------------------------------------------- fenêtre de sélection
+  // --------------------------------------------------- mini tableau de bord
 
   OverlayWindow {
     id: settingsOverlay
@@ -494,13 +753,10 @@ Item {
       function onShownChanged() {
         if (settingsOverlay.shown) {
           Qt.callLater(function() {
-            if (root.settingsOpen) {
-              keyScope.forceActiveFocus()
-              root.revealSelectedModel()
-            }
+            if (root.settingsOpen) keyScope.forceActiveFocus()
           })
         } else {
-          searchField.focus = false
+          apiKeyField.focus = false
         }
       }
     }
@@ -542,13 +798,13 @@ Item {
         }
       }
 
-      // Carte principale : neutre, plate, sans dégradé coloré.
+      // Carte principale : même palette beige/frostée que la pastille Listening.
       Rectangle {
         id: card
-        width: 690
-        height: 604
+        width: 760
+        height: 636
         anchors.centerIn: parent
-        radius: 20
+        radius: 22
         border.width: 1
         border.color: Qt.rgba(0.35, 0.25, 0.32, 0.20)
         gradient: Gradient {
@@ -564,30 +820,109 @@ Item {
         }
 
         // ---------------------------------------------------------- en-tête
-        Text {
+        Image {
           x: 28
-          y: 21
-          text: "Modèles"
+          y: 22
+          width: 32
+          height: 32
+          source: Qt.resolvedUrl("skydive-logo.png")
+          sourceSize.width: 96
+          sourceSize.height: 96
+          fillMode: Image.PreserveAspectFit
+          smooth: true
+          mipmap: true
+        }
+
+        Text {
+          x: 70
+          y: 17
+          text: "Skydive"
           color: "#392d40"
           font.family: "Adwaita Sans"
-          font.pixelSize: 20
+          font.pixelSize: 19
           font.weight: Font.DemiBold
           textFormat: Text.PlainText
         }
 
         Text {
-          x: 28
-          y: 48
-          text: "Modèle d'IA et transcription en direct"
+          x: 70
+          y: 43
+          text: "Tableau de bord"
           color: "#7d6d75"
           font.family: "Adwaita Sans"
-          font.pixelSize: 12
+          font.pixelSize: 11
           textFormat: Text.PlainText
+        }
+
+        // Statut du backend
+        Rectangle {
+          id: backendChip
+          anchors.right: refreshButton.left
+          anchors.rightMargin: 8
+          anchors.top: parent.top
+          anchors.topMargin: 22
+          height: 28
+          width: backendChipRow.width + 20
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.30)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.14)
+
+          Row {
+            id: backendChipRow
+            anchors.centerIn: parent
+            spacing: 6
+
+            Rectangle {
+              width: 6
+              height: 6
+              radius: 3
+              anchors.verticalCenter: parent.verticalCenter
+              color: root.backendOnline ? "#392d40" : "transparent"
+              border.width: root.backendOnline ? 0 : 1.3
+              border.color: "#8a7a81"
+            }
+
+            Text {
+              text: root.backendOnline ? "Backend en ligne" : "Backend hors ligne"
+              color: "#564851"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+        }
+
+        Rectangle {
+          id: refreshButton
+          x: card.width - 28 - 30 - 38
+          y: 21
+          width: 30
+          height: 30
+          radius: 15
+          color: refreshMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.24, 0.08) : "transparent"
+
+          Text {
+            anchors.centerIn: parent
+            text: "↻"
+            color: root.backendLoading ? "#c2b3b8" : "#85757c"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 15
+          }
+
+          MouseArea {
+            id: refreshMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.refreshBackend()
+          }
         }
 
         Rectangle {
           id: closeButton
-          x: card.width - 26 - 30
+          x: card.width - 28 - 30
           y: 21
           width: 30
           height: 30
@@ -611,26 +946,22 @@ Item {
           }
         }
 
+        // ==================================================== API Mistral
         Rectangle {
+          id: apiCard
           x: 28
-          y: 78
-          width: card.width - 56
-          height: 1
-          color: Qt.rgba(0.22, 0.17, 0.25, 0.12)
-        }
-
-        // ------------------------------------------------------ colonne IA
-        Item {
-          id: aiColumn
-          x: 28
-          y: 94
-          width: 380
-          height: 430
+          y: 88
+          width: 412
+          height: 156
+          radius: 16
+          color: Qt.rgba(1, 1, 1, 0.40)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.12)
 
           Text {
-            x: 0
-            y: 0
-            text: "Modèle d'IA"
+            x: 16
+            y: 14
+            text: "API Mistral"
             color: "#392d40"
             font.family: "Adwaita Sans"
             font.pixelSize: 13
@@ -640,27 +971,29 @@ Item {
 
           Text {
             anchors.right: parent.right
-            anchors.baseline: parent.top
-            anchors.baselineOffset: 15
-            text: root.filteredModels.length + (root.filteredModels.length > 1 ? " modèles" : " modèle")
-            color: "#93838a"
+            anchors.rightMargin: 16
+            anchors.top: parent.top
+            anchors.topMargin: 15
+            text: (root.mistralConfigured ? "● " : "○ ") + root.mistralStatusText
+            color: (root.backendOnline && root.mistralConfigured) ? "#392d40" : "#7d6d75"
             font.family: "Adwaita Sans"
-            font.pixelSize: 11
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
             textFormat: Text.PlainText
           }
 
-          // Recherche
           TextField {
-            id: searchField
-            x: 0
-            y: 28
-            width: parent.width
+            id: apiKeyField
+            x: 16
+            y: 42
+            width: parent.width - 32
             height: 36
-            placeholderText: "Rechercher un modèle…"
+            placeholderText: "Coller une clé API Mistral…"
             placeholderTextColor: "#9b8b92"
             color: "#392d40"
+            echoMode: TextInput.Password
             font.family: "Adwaita Sans"
-            font.pixelSize: 13
+            font.pixelSize: 12
             selectByMouse: true
             selectionColor: Qt.rgba(0.22, 0.17, 0.24, 0.18)
             selectedTextColor: "#392d40"
@@ -670,15 +1003,20 @@ Item {
 
             background: Rectangle {
               radius: 10
-              color: Qt.rgba(1, 1, 1, 0.42)
+              color: Qt.rgba(1, 1, 1, 0.52)
               border.width: 1
-              border.color: searchField.activeFocus ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.16)
+              border.color: apiKeyField.activeFocus ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.16)
             }
 
             onTextChanged: {
-              root.searchText = text
-              root.rebuildFiltered()
+              root.keyInput = text
+              if (text !== "") {
+                root.apiError = ""
+                root.apiNotice = ""
+              }
             }
+
+            onAccepted: root.saveAll()
 
             Keys.onEscapePressed: function(event) {
               root.closeSettings()
@@ -687,13 +1025,13 @@ Item {
           }
 
           Rectangle {
-            visible: searchField.text.length > 0
-            x: searchField.width - 28
-            y: searchField.y + 8
+            visible: apiKeyField.text.length > 0
+            x: apiKeyField.width - 12
+            y: apiKeyField.y + 8
             width: 20
             height: 20
             radius: 10
-            color: clearMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.09) : "transparent"
+            color: keyClearMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.09) : "transparent"
 
             Text {
               anchors.centerIn: parent
@@ -704,203 +1042,88 @@ Item {
             }
 
             MouseArea {
-              id: clearMouse
+              id: keyClearMouse
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: searchField.text = ""
-            }
-          }
-
-          // Filtres par fournisseur
-          Row {
-            id: providerRow
-            x: 0
-            y: 74
-            spacing: 6
-
-            Repeater {
-              model: root.providers
-
-              Rectangle {
-                id: chip
-                required property var modelData
-                readonly property string providerName: String(modelData)
-                readonly property bool active: root.providerFilter === providerName
-
-                width: chipText.implicitWidth + 22
-                height: 26
-                radius: 13
-                color: active ? "#392d40" : chipMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.06) : "transparent"
-                border.width: 1
-                border.color: active ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.18)
-
-                Text {
-                  id: chipText
-                  anchors.centerIn: parent
-                  text: chip.providerName
-                  color: chip.active ? "#fbf4f0" : "#786970"
-                  font.family: "Adwaita Sans"
-                  font.pixelSize: 11
-                  font.weight: chip.active ? Font.DemiBold : Font.Normal
-                  textFormat: Text.PlainText
-                }
-
-                MouseArea {
-                  id: chipMouse
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    root.providerFilter = chip.providerName
-                    root.rebuildFiltered()
-                    Qt.callLater(root.revealSelectedModel)
-                  }
-                }
+              onClicked: {
+                apiKeyField.text = ""
+                root.keyInput = ""
               }
             }
           }
 
-          // Liste des modèles
-          Rectangle {
-            id: listFrame
-            x: 0
-            y: 110
-            width: parent.width
-            height: parent.height - 110
-            radius: 12
-            color: Qt.rgba(1, 1, 1, 0.36)
-            border.width: 1
-            border.color: Qt.rgba(0.22, 0.17, 0.25, 0.11)
-            clip: true
+          Text {
+            x: 16
+            y: 85
+            width: parent.width - 32
+            height: 28
+            text: root.apiHintText
+            color: root.apiHintColor
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            lineHeight: 1.05
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
 
-            ListView {
-              id: modelList
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.bottom: parent.bottom
-              anchors.leftMargin: 5
-              anchors.rightMargin: 11
-              anchors.topMargin: 5
-              anchors.bottomMargin: 5
-              clip: true
-              spacing: 2
-              boundsBehavior: Flickable.StopAtBounds
-              model: root.filteredModels
+          Text {
+            x: 16
+            y: 121
+            width: parent.width - 32 - (root.vaultHasMistralKey ? 96 : 0)
+            text: (root.mistralStreaming ? "Streaming SSE" : "Synchrone")
+              + "  ·  " + root.fmtAudioLimit(root.maxAudioBytes)
+              + "  ·  " + root.transcriptionEndpoint
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
 
-              delegate: Rectangle {
-                id: modelRow
-                required property var modelData
-                required property int index
-                readonly property bool selected: root.aiModel === modelData.id
+          Text {
+            visible: root.vaultHasMistralKey
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.top: parent.top
+            anchors.topMargin: 120
+            text: root.deletingKey ? "Retrait…" : "Retirer la clé"
+            color: removeKeyMouse.containsMouse ? "#111111" : "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
 
-                width: modelList.width
-                height: 38
-                radius: 8
-                color: selected ? Qt.rgba(0.22, 0.17, 0.25, 0.10) : rowMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.055) : "transparent"
-
-                Text {
-                  id: modelName
-                  anchors.left: parent.left
-                  anchors.leftMargin: 12
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: parent.width - 12 - providerLabel.width - (modelRow.selected ? 40 : 22)
-                  text: modelRow.modelData.name
-                  color: modelRow.selected ? "#392d40" : "#4f4149"
-                  font.family: "Adwaita Sans"
-                  font.pixelSize: 13
-                  font.weight: modelRow.selected ? Font.DemiBold : Font.Normal
-                  elide: Text.ElideRight
-                  textFormat: Text.PlainText
-                }
-
-                Text {
-                  id: providerLabel
-                  anchors.right: parent.right
-                  anchors.rightMargin: modelRow.selected ? 32 : 12
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: root.providerFilter === "Tous" ? modelRow.modelData.provider : ""
-                  color: "#94848b"
-                  font.family: "JetBrainsMono Nerd Font"
-                  font.pixelSize: 10
-                  textFormat: Text.PlainText
-                }
-
-                Rectangle {
-                  visible: modelRow.selected
-                  anchors.right: parent.right
-                  anchors.rightMargin: 10
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: 18
-                  height: 18
-                  radius: 9
-                  color: "#392d40"
-
-                  Text {
-                    anchors.centerIn: parent
-                    text: "✓"
-                    color: "#fbf4f0"
-                    font.family: "Adwaita Sans"
-                    font.pixelSize: 11
-                    font.bold: true
-                  }
-                }
-
-                MouseArea {
-                  id: rowMouse
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.selectAiModel(modelRow.modelData.id)
-                }
-              }
-            }
-
-            Text {
-              visible: root.filteredModels.length === 0
-              anchors.centerIn: parent
-              text: root.modelsLoaded ? "Aucun modèle trouvé" : "Chargement des modèles…"
-              color: "#8b7b82"
-              font.family: "Adwaita Sans"
-              font.pixelSize: 12
-              textFormat: Text.PlainText
-            }
-
-            // Barre de défilement fine
-            Rectangle {
-              visible: modelList.contentHeight > modelList.height
-              x: parent.width - 8
-              y: 8
-              width: 3
-              height: parent.height - 16
-              radius: 1.5
-              color: Qt.rgba(0.22, 0.17, 0.25, 0.08)
-
-              Rectangle {
-                width: parent.width
-                height: Math.max(26, parent.height * modelList.height / Math.max(1, modelList.contentHeight))
-                radius: 1.5
-                color: Qt.rgba(0.22, 0.17, 0.25, 0.28)
-                y: Math.max(0, Math.min(parent.height - height,
-                  (modelList.contentY / Math.max(1, modelList.contentHeight - modelList.height)) * (parent.height - height)))
-              }
+            MouseArea {
+              id: removeKeyMouse
+              anchors.fill: parent
+              anchors.margins: -4
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              enabled: !root.deletingKey
+              onClicked: root.removeVaultKey()
             }
           }
         }
 
-        // ------------------------------------------- colonne transcription
-        Item {
-          id: transcriptionColumn
-          x: 430
-          y: 94
-          width: 232
-          height: 430
+        // ============================================ Modèle de transcription
+        Rectangle {
+          id: modelCard
+          x: 458
+          y: 88
+          width: 274
+          height: 156
+          radius: 16
+          color: Qt.rgba(1, 1, 1, 0.40)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.12)
 
           Text {
-            x: 0
-            y: 0
-            text: "Transcription en direct"
+            x: 16
+            y: 13
+            text: "Modèle de transcription"
             color: "#392d40"
             font.family: "Adwaita Sans"
             font.pixelSize: 13
@@ -909,123 +1132,640 @@ Item {
           }
 
           Column {
-            x: 0
-            y: 28
-            width: parent.width
-            spacing: 10
+            id: modelColumn
+            x: 16
+            y: 38
+            width: parent.width - 32
+            spacing: 4
 
             Repeater {
               model: root.transcriptionModels
 
               Rectangle {
-                id: transcriptionCard
+                id: modelRow
                 required property var modelData
                 readonly property bool selected: root.transcriptionModel === modelData.id
 
-                width: transcriptionColumn.width
-                height: 112
-                radius: 12
-                color: selected ? Qt.rgba(1, 1, 1, 0.56) : cardMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.36) : Qt.rgba(1, 1, 1, 0.24)
-                border.width: 1
-                border.color: selected ? "#392d40" : cardMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.26) : Qt.rgba(0.22, 0.17, 0.25, 0.13)
+                width: modelColumn.width
+                height: 34
+                radius: 10
+                color: selected ? Qt.rgba(0.22, 0.17, 0.25, 0.09)
+                  : rowMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.05) : "transparent"
 
                 Rectangle {
-                  x: 14
-                  y: 15
-                  width: 16
-                  height: 16
-                  radius: 8
+                  x: 10
+                  y: 10
+                  width: 14
+                  height: 14
+                  radius: 7
                   color: "transparent"
-                  border.width: 1.5
-                  border.color: transcriptionCard.selected ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.42)
+                  border.width: 1.4
+                  border.color: modelRow.selected ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.38)
 
                   Rectangle {
-                    visible: transcriptionCard.selected
+                    visible: modelRow.selected
                     anchors.centerIn: parent
-                    width: 8
-                    height: 8
-                    radius: 4
+                    width: 6
+                    height: 6
+                    radius: 3
                     color: "#392d40"
                   }
                 }
 
                 Text {
-                  x: 38
-                  y: 12
-                  width: parent.width - 38 - 12
-                  text: transcriptionCard.modelData.name
-                  color: transcriptionCard.selected ? "#392d40" : "#4f4149"
+                  x: 32
+                  y: 4
+                  width: parent.width - 32 - 8
+                  text: modelRow.modelData.name
+                  color: modelRow.selected ? "#392d40" : "#4f4149"
                   font.family: "Adwaita Sans"
-                  font.pixelSize: 13
-                  font.weight: Font.DemiBold
+                  font.pixelSize: 12
+                  font.weight: modelRow.selected ? Font.DemiBold : Font.Normal
                   elide: Text.ElideRight
                   textFormat: Text.PlainText
                 }
 
                 Text {
-                  x: 38
-                  y: 32
-                  width: parent.width - 38 - 12
-                  text: transcriptionCard.modelData.id
-                  color: transcriptionCard.selected ? "#6e5e66" : "#93838a"
+                  x: 32
+                  y: 18
+                  width: parent.width - 32 - 8
+                  text: modelRow.modelData.id
+                  color: "#93838a"
                   font.family: "JetBrainsMono Nerd Font"
-                  font.pixelSize: 10
+                  font.pixelSize: 9
                   elide: Text.ElideRight
-                  textFormat: Text.PlainText
-                }
-
-                Text {
-                  x: 14
-                  y: 57
-                  width: parent.width - 28
-                  text: transcriptionCard.modelData.hint
-                  color: transcriptionCard.selected ? "#5d4f56" : "#7f7077"
-                  font.family: "Adwaita Sans"
-                  font.pixelSize: 11
-                  lineHeight: 1.05
-                  wrapMode: Text.WordWrap
                   textFormat: Text.PlainText
                 }
 
                 MouseArea {
-                  id: cardMouse
+                  id: rowMouse
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.selectTranscriptionModel(transcriptionCard.modelData.id)
+                  onClicked: root.selectTranscriptionModel(modelRow.modelData.id)
                 }
               }
             }
           }
-
         }
 
+        // ==================================================== Statistiques
         Text {
-          x: 430
-          y: 500
-          width: 232
-          text: root.modelsFromCli ? "Flux audio temps réel · Mistral Voxtral" : "Liste locale · OpenCode indisponible"
-          color: "#93838a"
+          x: 28
+          y: 260
+          text: "Statistiques"
+          color: "#392d40"
           font.family: "Adwaita Sans"
-          font.pixelSize: 10
-          elide: Text.ElideRight
+          font.pixelSize: 13
+          font.weight: Font.DemiBold
           textFormat: Text.PlainText
         }
 
+        Text {
+          anchors.right: parent.right
+          anchors.rightMargin: 28
+          anchors.top: parent.top
+          anchors.topMargin: 263
+          text: "7 derniers jours" + (root.lastUpdatedLabel !== "" ? "  ·  maj " + root.lastUpdatedLabel : "")
+          color: "#93838a"
+          font.family: "Adwaita Sans"
+          font.pixelSize: 10
+          textFormat: Text.PlainText
+        }
+
+        // Tuile : Runs
         Rectangle {
           x: 28
-          y: 540
+          y: 286
+          width: 167
+          height: 92
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 14
+            y: 12
+            text: "Runs"
+            color: "#8a7a81"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 11
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 32
+            text: root.backendOnline ? root.fmtNumber(root.usageTotals.runs) : "—"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 68
+            width: parent.width - 28
+            text: !root.backendOnline ? "backend hors ligne"
+              : root.usageTotals.failed > 0
+                ? root.fmtNumber(root.usageTotals.failed) + " échec" + (root.usageTotals.failed > 1 ? "s" : "")
+                : "7 derniers jours"
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        // Tuile : Tokens
+        Rectangle {
+          x: 207
+          y: 286
+          width: 167
+          height: 92
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 14
+            y: 12
+            text: "Tokens"
+            color: "#8a7a81"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 11
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 32
+            text: root.backendOnline
+              ? root.fmtCompact((root.usageTotals.inputTokens || 0) + (root.usageTotals.outputTokens || 0))
+              : "—"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 68
+            width: parent.width - 28
+            text: "entrée + sortie"
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        // Tuile : Latence TTFT
+        Rectangle {
+          x: 386
+          y: 286
+          width: 167
+          height: 92
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 14
+            y: 12
+            text: "Latence TTFT"
+            color: "#8a7a81"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 11
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 32
+            text: root.backendOnline ? root.fmtMs(root.usageTotals.ttftMsAvg) : "—"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 68
+            width: parent.width - 28
+            text: (root.backendOnline && root.usageTotals.ttftMsAvg > 0) ? "moyenne 7 jours" : "aucune mesure"
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        // Tuile : Coût
+        Rectangle {
+          x: 565
+          y: 286
+          width: 167
+          height: 92
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 14
+            y: 12
+            text: "Coût"
+            color: "#8a7a81"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 11
+            font.weight: Font.Medium
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 32
+            text: root.backendOnline ? root.fmtCost(root.usageTotals.cost) : "—"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 24
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            x: 14
+            y: 68
+            width: parent.width - 28
+            text: "7 derniers jours"
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+          }
+        }
+
+        // ==================================================== Activité (7 j)
+        Rectangle {
+          x: 28
+          y: 392
+          width: 412
+          height: 152
+          radius: 16
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 16
+            y: 12
+            text: "Activité"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          Text {
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.top: parent.top
+            anchors.topMargin: 14
+            text: root.backendOnline ? root.fmtCompact(root.chartTotal) + " tokens  ·  7 jours" : "backend hors ligne"
+            color: "#93838a"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 10
+            textFormat: Text.PlainText
+          }
+
+          Item {
+            id: chartArea
+            x: 16
+            y: 34
+            width: parent.width - 32
+            height: 106
+
+            Rectangle {
+              x: 0
+              y: 80
+              width: parent.width
+              height: 1
+              color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+            }
+
+            Row {
+              anchors.fill: parent
+              visible: root.backendOnline
+
+              Repeater {
+                model: root.dailySeries
+
+                Item {
+                  required property var modelData
+                  width: chartArea.width / 7
+                  height: chartArea.height
+
+                  Rectangle {
+                    id: barRect
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 80 - height
+                    width: 22
+                    radius: 6
+                    height: modelData.tokens > 0
+                      ? Math.max(8, (modelData.tokens / root.chartMax) * 58)
+                      : 3
+                    color: modelData.tokens > 0 ? "#392d40" : Qt.rgba(0.22, 0.17, 0.25, 0.14)
+                    opacity: modelData.isToday ? 1.0 : 0.82
+                  }
+
+                  Text {
+                    visible: modelData.tokens > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 80 - barRect.height - 15
+                    text: root.fmtCompact(modelData.tokens)
+                    color: "#6e5e66"
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 9
+                    textFormat: Text.PlainText
+                  }
+
+                  Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 86
+                    text: modelData.label
+                    color: modelData.isToday ? "#392d40" : "#93838a"
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 9
+                    font.weight: modelData.isToday ? Font.DemiBold : Font.Normal
+                    textFormat: Text.PlainText
+                  }
+                }
+              }
+            }
+
+            Text {
+              visible: root.backendOnline && root.chartTotal === 0
+              anchors.horizontalCenter: parent.horizontalCenter
+              y: 28
+              text: "Aucune activité enregistrée sur 7 jours"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              visible: !root.backendOnline
+              anchors.centerIn: parent
+              text: "Backend hors ligne"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 11
+              textFormat: Text.PlainText
+            }
+          }
+        }
+
+        // ==================================================== Système
+        Rectangle {
+          x: 458
+          y: 392
+          width: 274
+          height: 152
+          radius: 16
+          color: Qt.rgba(1, 1, 1, 0.34)
+          border.width: 1
+          border.color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+
+          Text {
+            x: 16
+            y: 12
+            text: "Système"
+            color: "#392d40"
+            font.family: "Adwaita Sans"
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+          }
+
+          // Ligne 1 : workspace
+          Item {
+            x: 16
+            y: 36
+            width: 56
+            height: 40
+
+            Text {
+              text: "Agents"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtNumber(root.backendCounts.agents) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 18
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Item {
+            x: 77
+            y: 36
+            width: 56
+            height: 40
+
+            Text {
+              text: "Threads"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtNumber(root.backendCounts.threads) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 18
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Item {
+            x: 138
+            y: 36
+            width: 56
+            height: 40
+
+            Text {
+              text: "Routines"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtNumber(root.backendCounts.routines) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 18
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Item {
+            x: 199
+            y: 36
+            width: 56
+            height: 40
+
+            Text {
+              text: "Actifs"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtNumber(root.backendCounts.activeRuns) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 18
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Rectangle {
+            x: 16
+            y: 85
+            width: 242
+            height: 1
+            color: Qt.rgba(0.22, 0.17, 0.25, 0.10)
+          }
+
+          // Ligne 2 : API vocale + mémoire
+          Item {
+            x: 16
+            y: 98
+            width: 80
+            height: 42
+
+            Text {
+              text: "Appels vocaux"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtNumber(root.audioCalls) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 17
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Item {
+            x: 98
+            y: 98
+            width: 80
+            height: 42
+
+            Text {
+              text: "Latence"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtMs(root.audioAvgMs) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 17
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+
+          Item {
+            x: 180
+            y: 98
+            width: 78
+            height: 42
+
+            Text {
+              text: "Mémoire"
+              color: "#8a7a81"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 10
+              textFormat: Text.PlainText
+            }
+
+            Text {
+              y: 14
+              text: root.backendOnline ? root.fmtBytes(root.rssBytes) : "—"
+              color: "#392d40"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 17
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
+            }
+          }
+        }
+
+        // ---------------------------------------------------------- pied
+        Rectangle {
+          x: 28
+          y: 562
           width: card.width - 56
           height: 1
           color: Qt.rgba(0.22, 0.17, 0.25, 0.12)
         }
 
-        // ---------------------------------------------------------- pied
         Item {
           x: 28
-          y: 546
+          y: 566
           width: card.width - 56
-          height: 54
+          height: 52
 
           Text {
             anchors.left: parent.left
@@ -1043,14 +1783,14 @@ Item {
             id: saveButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: 118
+            width: 122
             height: 36
             radius: 18
-            color: saveMouse.containsMouse ? "#000000" : "#19171b"
+            color: root.saving ? "#5d5062" : saveMouse.containsMouse ? "#000000" : "#19171b"
 
             Text {
               anchors.centerIn: parent
-              text: "Enregistrer"
+              text: root.saving ? "Enregistrement…" : "Enregistrer"
               color: "#fbf4f0"
               font.family: "Adwaita Sans"
               font.pixelSize: 12
@@ -1061,9 +1801,10 @@ Item {
             MouseArea {
               id: saveMouse
               anchors.fill: parent
+              enabled: !root.saving
               hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.saveSettings()
+              cursorShape: root.saving ? Qt.ArrowCursor : Qt.PointingHandCursor
+              onClicked: root.saveAll()
             }
           }
         }
