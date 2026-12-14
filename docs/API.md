@@ -1,6 +1,6 @@
 # Open-Skydive Backend API
 
-Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON), event types, voice transcription, and frontend recipes. The machine-readable schema is always available at `GET /openapi.json` (generated from the live route table).
+Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON), event types, the live voice loop, computer-use tools, and Mistral Voxtral transcription. The machine-readable schema is always available at `GET /openapi.json` (generated from the live route table).
 
 - **Base URL (default):** `http://127.0.0.1:4517`
 - **Auth:** none by default (loopback only). If `OPEN_SKYDIVE_API_KEY` is set, every `/v1/*` request needs `Authorization: Bearer <key>` or `X-API-Key: <key>`. `GET /health` and `GET /openapi.json` stay public.
@@ -14,13 +14,13 @@ Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON)
 
 ## 1. Typical frontend flow
 
-1. `POST /v1/agents` (or pick an existing one from `GET /v1/agents`). Default harness is `opencode`.
-2. `POST /v1/threads` `{ agentId }` → thread.
+1. `POST /v1/agents` (or pick an existing one from `GET /v1/agents`). Default harness is `mistral` (Mistral Large 4 agent loop with computer-use + shell tools).
+2. `POST /v1/threads` `{ agentId }` → thread. One run executes at a time per thread; new messages queue.
 3. Talk to the agent in one of three ways:
    - **NDJSON stream (simplest):** `POST /v1/threads/:id/messages?stream=1` `{ text }` and read one JSON object per line until the terminal `run.completed` / `run.failed` event.
    - **SSE + POST:** open `GET /v1/threads/:id/events` (live), then `POST /v1/threads/:id/messages` `{ text }` (returns `202` immediately). Reload/reconnect with `GET /v1/threads/:id/events?since=<lastSeq>` (or `Last-Event-ID`).
    - **Blocking:** `POST /v1/threads/:id/messages?wait=1` `{ text }` returns the final assistant message.
-4. Voice input: `POST /v1/audio/transcriptions` with the recorded audio blob → `{ text, ... }`, then send `text` as a normal message (or stream it live with `stream=true`).
+4. **Live voice** is automatic: when the backend starts with a Mistral key it listens to the microphone, transcribes in real time with Voxtral Realtime and sends each finished utterance to the default `@skydive` agent (see §4). Control it with `/v1/voice/*` and follow transcripts/agent work on `GET /v1/events?types=voice,thread`.
 5. Stop generation with `POST /v1/threads/:id/interrupt`. Answer tool permission prompts with `POST /v1/threads/:id/permissions/:requestId`.
 
 ```js
@@ -68,7 +68,7 @@ Every thread event (NDJSON lines after `accepted`, SSE `data:` payloads, and per
 ```
 
 - `seq` is strictly increasing **per thread** (starts at 1). Use it for ordering, dedupe and replay.
-- `agentId` is `null` on events not tied to an agent (e.g. `thread.updated` in some cases); `runId` is set on run-scoped events.
+- `agentId` is `null` on events not tied to an agent; `runId` is set on run-scoped events.
 - The last 3,000 events per thread are persisted for replay (`GET /events?since=`).
 
 ### 2.2 Thread SSE — `GET /v1/threads/:id/events`
@@ -103,12 +103,18 @@ If the thread was busy, `queued: true` and the stream stays open until this run'
 
 ### 2.4 Global SSE — `GET /v1/events`
 
-Workspace-wide bus for dashboards (agent list status, feed, thread titles, cross-thread token streams).
+Workspace-wide bus for dashboards and the voice UI.
 
 - Event shape: `{ "seq": <global>, "type": "...", "ts": ..., "data": {...} }`
 - Thread events are forwarded as `type: "thread.<eventType>"` with `data = { threadId, agentId, runId, seq, ts, ...eventData }`.
-- Other types: `agent.created`, `agent.updated`, `agent.deleted`, `thread.created`, `thread.updated`, `thread.deleted`, `feed` (`data.item`), `run.finished`, `routine.created`, `routine.updated`, `routine.fired`, `routine.run.finished`, `routine.deleted`.
+- Other types: `voice.*` (§4), `agent.created`, `agent.updated`, `agent.deleted`, `thread.created`, `thread.updated`, `thread.deleted`, `feed` (`data.item`), `run.finished`, `routine.created`, `routine.updated`, `routine.fired`, `routine.run.finished`, `routine.deleted`.
 - `?types=a,b` filters by exact type, prefix (`thread` matches every `thread.*`) or suffix (`text.delta` matches `thread.text.delta`). `?follow=0` closes after headers. Heartbeats via `?heartbeat=`.
+
+Example: follow only what matters for a voice HUD:
+
+```
+GET /v1/events?types=voice,thread.text.delta,thread.tool.started,thread.tool.completed,thread.run.completed
+```
 
 ---
 
@@ -125,16 +131,16 @@ Workspace-wide bus for dashboards (agent list status, feed, thread titles, cross
 | `text.started` | `messageId`, `partId`, `partIndex` | A text block opened. |
 | `text.delta` | `messageId`, `partId`, `delta` | Streamed text chunk. Append in order. |
 | `text.ended` | `messageId`, `partId`, `text` | Final text of the block. |
-| `reasoning.started` / `reasoning.delta` / `reasoning.ended` | same as text | Model reasoning / thinking blocks. |
-| `tool.started` | `messageId`, `partId`, `partIndex`, `toolCallId`, `name`, `input?` | Tool call begins. |
-| `tool.delta` | `messageId`, `toolCallId`, `delta` | Partial raw tool input (JSON string fragment). |
+| `reasoning.started` / `reasoning.delta` / `reasoning.ended` | same as text | Mistral Large 4 thinking blocks. |
+| `tool.started` | `messageId`, `partId`, `partIndex`, `toolCallId`, `name`, `input?` | Tool call begins (`computer_*`, `shell`, `read_file`, `write_file`). |
+| `tool.delta` | `messageId`, `toolCallId`, `delta` | Partial raw tool input fragment. |
 | `tool.input` | `messageId`, `partId`, `toolCallId`, `name`, `input`, `inputRaw` | Tool input completed/parsed. |
 | `tool.completed` | `messageId`, `partId`, `toolCallId`, `part` | Tool finished (`part.status`: `completed`/`error`, `part.output` truncated & sanitized, `part.error?`, `part.durationMs?`). |
-| `permission.requested` | `requestId`, `runId`, `threadId`, `agentId`, `messageId`, `action`, `resources[]`, `message`, `metadata` | Harness asks to run a gated action. Auto-approved immediately unless `agent.settings.autoApprove === false`. |
+| `permission.requested` | `requestId`, `runId`, `threadId`, `agentId`, `messageId`, `action`, `resources[]`, `message`, `metadata` | Gated action needs approval (`confirmShell` / `confirmComputer`). Auto-approved immediately unless `agent.settings.autoApprove === false`. |
 | `permission.resolved` | `requestId`, `runId`, `decision`, `auto`, `ok` | Decision delivered to the harness. |
-| `usage` | `runId`, `usage` (`input`, `output`, `reasoning?`, `cacheRead`, `cacheWrite`, `cost?`), `model` | Token usage updated (per step for OpenCode; cumulative for the run). |
+| `usage` | `runId`, `usage` (`input`, `output`, `reasoning?`, `cacheRead`, `cacheWrite`, `cost?`), `model` | Token usage updated (cumulative across tool steps for the run; `cacheRead` = Mistral cached prompt tokens). |
 | `run.completed` | `runId`, `status` (`succeeded` \| `interrupted`), `message` (final), `run`, `usage`, `model`, `durationMs`, `ttftMs`, `dispatchMs`, `startedAt`, `endedAt`, `error?` | Terminal event. `message.status` is `complete` or `interrupted`. |
-| `run.failed` | `runId`, `error`, `message` (final, `status: "failed"`), `run`, `durationMs`, `ttftMs`, `dispatchMs` | Terminal event for failures. |
+| `run.failed` | `runId`, `error`, `message` (final, `status: "failed"`), `run`, `durationMs`, `ttftMs`, `dispatchMs` | Terminal event for failures (API error, missing key, max steps exceeded…). |
 | `subagent.completed` | `threadId` (child), `agentId`, `runId`, `status`, `text` | Child agent finished a delegated task (on the parent thread, after the result `message.created`). |
 
 ### Message parts (`message.parts`)
@@ -153,9 +159,10 @@ type Part =
 ### Run lifecycle & queueing
 
 - A thread executes **one run at a time**. A message sent while a run is active is accepted, persisted, queued (`queued: true`, `run.queued`), and starts automatically when the previous run finishes. Queued work survives a backend restart.
-- `POST /v1/threads/:id/interrupt` interrupts the active run (OpenCode `/interrupt`; in-process abort for the mock harness). The run finishes with `run.completed` and `status: "interrupted"`; queued runs then continue.
+- `POST /v1/threads/:id/interrupt` interrupts the active run (aborts the in-flight Mistral request; any running tool finishes first). The run finishes with `run.completed` and `status: "interrupted"`; queued runs then continue.
 - On boot, runs left in `running` state are marked `interrupted` (`"Backend restarted while the run was in progress"`), and queued runs are resumed.
-- Runs record latency: `dispatchMs` (accept → harness ack), `ttftMs` (accept → first text/reasoning/tool token), `durationMs`.
+- Runs record latency: `dispatchMs` (accept → first Mistral response byte), `ttftMs` (accept → first reasoning/text/tool token), `durationMs`.
+- The Mistral harness runs at most `OPEN_SKYDIVE_AGENT_MAX_STEPS` (default 16) model↔tool iterations per turn; exceeding it fails the run with `mistral_max_steps`.
 
 ### Permissions
 
@@ -166,21 +173,83 @@ POST /v1/threads/:id/permissions/:requestId
 { "decision": "allow" | "deny" | "always" }
 ```
 
-Response `{ ok, requestId, decision }`. Unknown/pending-less request → `404 permission_not_found`. With `agent.settings.autoApprove: true` (default) the backend answers `allow` itself (`permission.resolved` has `auto: true`). Set `settings.autoApprove: false` on the agent (`PATCH /v1/agents/:id`) to drive approvals from the UI. `always` maps to OpenCode's `always`, `allow` to `once`, `deny` to `reject`.
+Response `{ ok, requestId, decision }`. Unknown/pending-less request → `404 permission_not_found`. With `agent.settings.autoApprove: true` (default) the backend answers `allow` itself (`permission.resolved` has `auto: true`). Set `settings.autoApprove: false` on the agent (`PATCH /v1/agents/:id`) to drive approvals from the UI, and enable the gates you want:
+
+- `settings.confirmShell: true` — every `shell` tool call asks permission first (`action: "shell"`, `resources: ["<command>"]`).
+- `settings.confirmComputer: true` — every `computer_*` action asks permission first.
+
+A denied action returns `DENIED: the user refused this action…` to the model as the tool result, so it can adapt instead of retrying blindly.
+
+### Tools exposed to Mistral Large 4 (`GET /v1/tools`)
+
+| Tool | Purpose |
+|---|---|
+| `computer_snapshot` | Screenshot (image attachment) + active window + open windows with bounds/pids/ids. Screen size & coordinate space stated in the result. |
+| `computer_click` | Click at logical screen `(x, y)`; `button`, `count` (1–3), `modifiers`. |
+| `computer_type` | Type text into the focused field (newlines supported). |
+| `computer_key` | Press a key or combo (`enter`, `tab`, `escape`, arrows, `ctrl+c`, …). |
+| `computer_scroll` | Scroll `up/down/left/right` × `amount` at optional `(x, y)`. |
+| `computer_drag` | Drag from `(from_x, from_y)` to `(to_x, to_y)`. |
+| `computer_list_windows` | Text-only window list (cheap). |
+| `computer_focus_window` | Focus by `title` substring, `pid`, or `window_id`. |
+| `computer_launch_app` | Launch an app/command (`name`, optional `args[]`); spawned detached. |
+| `computer_wait` | Sleep 100–10000 ms (let the UI update). |
+| `shell` | Run a bash command (`command`, `cwd?`, `timeout_ms?`), returns exit code/stdout/stderr. |
+| `read_file` | Read a UTF-8 file inside the agent workspace. |
+| `write_file` | Create/overwrite/append a file inside the agent workspace (use for `.memory/`, `soul.md`, `skills/`). |
 
 ---
 
-## 4. Voice transcription — Mistral Voxtral
+## 4. Live voice loop (microphone → Voxtral Realtime → Mistral Large 4)
+
+The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AUTOSTART=0`, it starts listening (if a Mistral key is configured):
+
+1. Ensures the default agent **`@skydive`** exists (harness `mistral`, model `mistral-large-4`, persona for a voice computer-use copilot) and a persistent thread with `kind: "voice"` (reused across commands and restarts).
+2. Connects to Mistral Realtime (`wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=voxtral-mini-transcribe-realtime-3`) with `session.update`: `audio_format: pcm_s16le @ 16 kHz`, `target_streaming_delay_ms: 480`, optional `language` / `context_bias`, **`turn_detection: {}`**.
+3. Captures the microphone with `parec` (PulseAudio/PipeWire) or `arecord` (ALSA) — or `OPEN_SKYDIVE_MIC_CMD` — and streams 100 ms PCM frames (`input_audio.append`).
+4. Live partial captions come from `transcription.text.delta`. When `turn.end` arrives, the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and submits the text to the voice thread.
+5. The Mistral agent runs with the computer-use/shell tools; its reply streams as normal `thread.*` events and `voice.result`. New utterances spoken meanwhile are queued on the same thread.
+
+### Voice state
+
+`idle` → `connecting` → `listening` ↔ `thinking` (agent running) ; `paused` ; `error` (missing key, mic failure, socket drop — retried with backoff while `enabled`).
+
+### Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/v1/voice/status` | `{ state, enabled, paused, listening, partial, lastFinal, threadId, agentId, mic: {active, source}, transcription: {provider, model, connected, language, keyConfigured, keySource}, activeRunId, pendingRuns, error, config: {autostart, delayMs, turnFlushMs, sampleRate} }`. |
+| POST | `/v1/voice/start` | `{ language?, agentId?, threadId? }` — start listening (connects WS + mic). Returns status. |
+| POST | `/v1/voice/stop` | Stop listening and release mic/WS → `idle`. |
+| POST | `/v1/voice/pause` | Pause listening (releases mic/WS, remembers `enabled`) → `paused`. |
+| POST | `/v1/voice/resume` | Reconnect mic/WS after pause → `listening`. |
+| POST | `/v1/voice/say` | `{ text* }` — inject a final transcript/typed command into the voice pipeline without a microphone (updates `lastFinal`, emits `voice.transcript.final`, dispatches to the agent). |
+
+### Voice events (global SSE `/v1/events`, filter `types=voice`)
+
+| Event | `data` |
+|---|---|
+| `voice.state` | `{ state, threadId, agentId, partial, error, runId?, model? }` |
+| `voice.transcript.delta` | `{ delta, text (full current turn), threadId, ts }` — append `delta` for live captions. |
+| `voice.transcript.final` | `{ text, threadId, agentId, ts, manual? }` — utterance finalized and about to be dispatched. |
+| `voice.command` | `{ text, threadId, agentId, runId, queued, ts }` — run submitted to the agent. |
+| `voice.result` | `{ runId, threadId, status, text, error, ts }` — agent finished replying. |
+| `voice.error` | `{ error }` — key missing, mic failure, WS error (state may become `error`). |
+
+The agent's actions/replies also emit `thread.text.delta`, `thread.reasoning.delta`, `thread.tool.started`, `thread.tool.completed`, `thread.run.completed`, etc. on the same global stream.
+
+---
+
+## 5. Voice transcription — Mistral Voxtral (uploaded audio)
 
 `POST /v1/audio/transcriptions` proxies Mistral's `/v1/audio/transcriptions` endpoint. The Mistral API key is resolved in this order (never returned by any endpoint):
 
-1. `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` environment variable.
-2. Skydive encrypted vault: agent secret `MISTRAL_API_KEY` (if `agentId` is passed), then global secret `MISTRAL_API_KEY`.
-3. The active Mistral credential already connected in OpenCode (`integrationID: "mistral"`, type `key`) — so transcription works out of the box when Mistral is connected in OpenCode.
+1. `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` environment variable (including `<home>/.env` / `./.env`).
+2. Open-Skydive encrypted vault: agent secret `MISTRAL_API_KEY` (if `agentId` is passed), then global secret `MISTRAL_API_KEY` (`PUT /v1/secrets/MISTRAL_API_KEY` or `node scripts/secret.ts set MISTRAL_API_KEY <key>`).
 
 If no key is found → `503 transcription_not_configured`.
 
-### Accepted request bodies (choose whichever is convenient)
+### Accepted request bodies
 
 | Content-Type | Body |
 |---|---|
@@ -188,9 +257,7 @@ If no key is found → `503 transcription_not_configured`.
 | `audio/*` (raw) | The audio bytes directly. Query params the same as fields below. Convenient with `MediaRecorder`: `fetch('/v1/audio/transcriptions', { method:'POST', headers:{'content-type': blob.type}, body: blob })`. |
 | `application/json` | `{ "audio": "<base64 or data:audio/webm;base64,...>", "filename"?, "mimeType"?, "model"?, "language"?, "stream"?, ... }` |
 
-Query parameters are always accepted and override/complete body fields: `model`, `language`, `diarize`, `temperature`, `context_bias` (comma list), `timestamp_granularities`, `stream=1`, `agentId`.
-
-Common parameters:
+Query parameters are always accepted: `model`, `language`, `diarize`, `temperature`, `context_bias` (comma list), `timestamp_granularities`, `stream=1`, `agentId`.
 
 | Param | Values / notes |
 |---|---|
@@ -243,25 +310,32 @@ Concatenate `transcription.text.delta.text` in order for the live transcript; `t
 {
   "provider": "mistral",
   "configured": true,
-  "source": "opencode",
+  "source": "vault",
   "defaultModel": "voxtral-mini-transcribe-3",
+  "realtimeModel": "voxtral-mini-transcribe-realtime-3",
   "models": [
     { "id": "voxtral-mini-transcribe-3", "name": "Voxtral Mini Transcribe 3", "hint": "Fast, accurate file transcription (default)" },
     { "id": "voxtral-small-transcribe-3", "name": "Voxtral Small Transcribe 3", "hint": "Higher quality for recorded files" },
     { "id": "voxtral-mini-latest", "name": "Voxtral Mini (latest)", "hint": "Legacy alias" }
   ],
+  "realtimeModels": [
+    { "id": "voxtral-mini-transcribe-realtime-3", "name": "Voxtral Mini Transcribe Realtime 3", "hint": "Live microphone transcription with turn detection (default)" },
+    { "id": "voxtral-mini-transcribe-realtime-2602", "name": "Voxtral Mini Transcribe Realtime 2", "hint": "Previous realtime generation" }
+  ],
   "streaming": true,
+  "realtime": true,
   "endpoint": "/v1/audio/transcriptions",
+  "liveEndpoint": "/v1/voice",
   "maxAudioBytes": 104857600,
   "formats": ["mp3", "wav", "m4a", "flac", "ogg", "webm", "mp4"]
 }
 ```
 
-`source` is one of `env`, `vault`, `opencode`, `none`.
+`source` is one of `env`, `vault`, `none`.
 
 ---
 
-## 5. Endpoint reference
+## 6. Endpoint reference
 
 ### System
 
@@ -270,31 +344,37 @@ Concatenate `transcription.text.delta.text` in order for the live transcript; `t
 | GET | `/` | Service info (name, version, docs pointer). |
 | GET | `/health` | `{ ok: true, ts }`. |
 | GET | `/openapi.json` | OpenAPI 3.1 document generated from the route table. |
-| GET | `/v1/status` | Runtime snapshot: version, uptime, counts, active runs, harnesses, transcription status, storage paths. `?refresh=1` re-probes harnesses. |
-| GET | `/v1/harnesses` | Probe results for `opencode` and `mock` (installed/ready/detail/version/capabilities/hint). `?refresh=1`. |
-| GET | `/v1/models` | Models reported by OpenCode, cached 60 s (`?refresh=1`). Items: `{ id: "provider/model", name, provider, contextWindow, cost }`. |
-| GET | `/v1/metrics` | HTTP latency stats per route, run TTFT/dispatch/duration histograms, SSE subscriber counts, DB size, RSS. |
-| GET | `/v1/events` | Workspace SSE bus (see §2.4). |
+| GET | `/v1/status` | Runtime snapshot: version, uptime, counts, active runs, harnesses (Mistral API, mock), transcription status, **voice status**, storage paths. `?refresh=1` re-probes harnesses. |
+| GET | `/v1/harnesses` | Probe results for `mistral` and `mock` (installed/ready/detail/version/hint/capabilities). `?refresh=1`. |
+| GET | `/v1/models` | Mistral chat models with tool calling (Mistral Large 4 first), cached 60 s (`?refresh=1`). `{ harness: "mistral", defaultModel: "mistral-large-4", data: [{ id, name, provider, contextWindow, capabilities }] }`. |
+| GET | `/v1/tools` | Tool definitions exposed to Mistral Large 4 (`name`, `description`, `parameters`). |
+| GET | `/v1/computer/status` | Computer-use driver status: `{ cua: {installed, running, ready}, wayland, hyprland, windows, lastError, hint }`. |
+| GET | `/v1/metrics` | HTTP latency stats per route, run TTFT/dispatch/duration histograms, tokens/s, SSE subscriber counts, DB size, RSS. |
+| GET | `/v1/events` | Workspace SSE bus (threads, feed, voice, agents, routines). |
+
+### Voice (`/v1/voice/*`)
+
+See §4: `GET /v1/voice/status`, `POST /v1/voice/start|stop|pause|resume|say`.
 
 ### Agents
 
 | Method | Path | Body / notes |
 |---|---|---|
 | GET | `/v1/agents` | `{ data: Agent[] }` with derived `status` (`idle`/`busy`), `activeRuns`, `threads`, `lastActivityAt`. |
-| POST | `/v1/agents` | `{ name*, purpose?, handle?, avatar?, bio?, harness?="opencode", model?, soul?, harnessConfig?, permissions?, settings? }` → `201` Agent detail. Provisions + commits the git workspace. |
+| POST | `/v1/agents` | `{ name*, purpose?, handle?, avatar?, bio?, harness?="mistral", model?, soul?, harnessConfig?, permissions?, settings? }` → `201` Agent detail. Provisions + commits the git workspace. |
 | GET | `/v1/agents/:id` | Agent detail + `soul`, `mcp`, `skills`, `memoryFiles`, `repoTree`, `versions` (10), `activeRuns`, `threads`, `repoDir`. `:id` accepts id or handle. |
-| PATCH | `/v1/agents/:id` | Any of `name, handle, avatar, bio, purpose, harness, model, soul, harnessConfig, permissions, settings, mcp`. Regenerates `AGENTS.md`/`opencode.json` and commits. |
+| PATCH | `/v1/agents/:id` | Any of `name, handle, avatar, bio, purpose, harness, model, soul, harnessConfig, permissions, settings, mcp`. Regenerates `AGENTS.md` and commits. |
 | DELETE | `/v1/agents/:id` | Deletes agent, threads, messages, runs, events, routines, secrets, repo unless `?keepRepo=1`. |
 | GET / PUT | `/v1/agents/:id/soul` | `GET` → `{ text, updatedAt }`; `PUT { text }` replaces `soul.md`. |
-| GET / PUT | `/v1/agents/:id/mcp` | Read/replace `{ servers: {...} }` (`mcp.config.json`). Stdio servers `{ transport:"stdio", command, args?, env?, cwd? }` become OpenCode `local`; `{ transport:"http"|"sse", url, headers? }` become `remote`. |
+| GET / PUT | `/v1/agents/:id/mcp` | Read/replace `mcp.config.json` (`{ servers: {...} }`). Stored in the repo; not yet wired into the Mistral harness tools. |
 
 **Agent object**
 
 ```json
 {
   "id": "agt_...", "name": "Support Triage", "handle": "support-triage", "avatar": "🛰️",
-  "bio": "", "purpose": "Watch the support inbox…", "harness": "opencode",
-  "model": "opencode-go/deepseek-v4.1-flash",
+  "bio": "", "purpose": "Watch the support inbox…", "harness": "mistral",
+  "model": "",
   "harnessConfig": {}, "permissions": [{ "action": "*", "resource": "*", "effect": "allow" }],
   "settings": { "autoApprove": true, "dailyDreaming": false, "timezone": "" },
   "archived": false, "createdAt": 1797..., "updatedAt": 1797...
@@ -303,9 +383,11 @@ Concatenate `transcription.text.delta.text` in order for the live transcript; `t
 
 Detail adds `soul`, `mcp`, `repoDir`, `workspace`, `skills[]`, `memoryFiles` (count), `repoTree[]`, `versions[]`, `activeRuns`, `threads`.
 
-- `harness`: `opencode` (default) or `mock`. `mock` options via `harnessConfig`: `reply`, `chunkDelayMs`, `chunkSize`, `reasoning`, `tool`, `toolName`, `fail`, `permission`, `ackDelayMs`.
-- `settings.autoApprove` (default `true`): auto-allow OpenCode permission requests. Set `false` to answer them from the UI.
-- `model`: `provider/model` or `provider/model#variant` (OpenCode model id from `GET /v1/models`); empty = OpenCode default.
+- `harness`: `mistral` (default) or `mock`. Legacy agents stored with `harness: "opencode"` are transparently remapped to `mistral`. `mock` options via `harnessConfig`: `reply`, `chunkDelayMs`, `chunkSize`, `reasoning`, `tool`, `toolName`, `fail`, `permission`, `ackDelayMs`.
+- `model`: Mistral model id (default `mistral-large-4`, or `OPEN_SKYDIVE_MISTRAL_MODEL`); legacy `provider/model` strings are normalised to the bare model id. Empty = default model.
+- `harnessConfig.maxSteps`: override `OPEN_SKYDIVE_AGENT_MAX_STEPS` for this agent.
+- `settings.autoApprove` (default `true`): auto-allow permission requests. Set `false` to answer them from the UI.
+- `settings.confirmShell` (default `false`): ask permission before each `shell` command. `settings.confirmComputer` (default `false`): ask before each `computer_*` action.
 
 ### Workspace files & versions
 
@@ -313,7 +395,7 @@ Detail adds `soul`, `mcp`, `repoDir`, `workspace`, `skills[]`, `memoryFiles` (co
 |---|---|---|
 | GET | `/v1/agents/:id/repo/tree` | Flat list `{ path, type: "dir"|"file", size? }`. |
 | GET | `/v1/agents/:id/repo/file?path=` | Read any workspace text file (≤ 2 MB). |
-| PUT | `/v1/agents/:id/repo/file` | `{ path, content, message? }` — allowed for root files (`soul.md`, `dreaming.md`, `mcp.config.json`, `AGENTS.md`, `opencode.json`, `index.ts`, `tools/README.md`), `.memory/`, `skills/`, `tools/`. Regenerates derived files and commits. |
+| PUT | `/v1/agents/:id/repo/file` | `{ path, content, message? }` — allowed for root files (`soul.md`, `dreaming.md`, `mcp.config.json`, `AGENTS.md`, `index.ts`, `tools/README.md`), `.memory/`, `skills/`, `tools/`. Regenerates derived files and commits. |
 | GET | `/v1/agents/:id/repo/blob?sha=&path=` | File content at a git version. |
 | GET | `/v1/agents/:id/versions?limit=30` | `{ data: [{ sha, message, author, timestamp }] }` (cached by HEAD). |
 | GET | `/v1/agents/:id/versions/:sha` | `{ sha, message, timestamp, diff }` (git show patch). |
@@ -328,7 +410,7 @@ Detail adds `soul`, `mcp`, `repoDir`, `workspace`, `skills[]`, `memoryFiles` (co
 | PUT | `/v1/agents/:id/skills/:name` | `{ content, description?, name? }`. If `content` has no YAML frontmatter, one is generated from `name`/`description`. Auto-commits. |
 | DELETE | `/v1/agents/:id/skills/:name` | Deletes `skills/<name>/`. |
 
-Skills live in the repo at `skills/<name>/SKILL.md` and are advertised to OpenCode through `opencode.json` → `"skills": { "paths": ["skills"] }` and listed in `AGENTS.md`.
+Skills live in the repo at `skills/<name>/SKILL.md` and are listed in `AGENTS.md` (part of the Mistral system prompt; the agent reads them with `read_file`/`shell`).
 
 ### Memory
 
@@ -341,7 +423,7 @@ Skills live in the repo at `skills/<name>/SKILL.md` and are advertised to OpenCo
 | GET | `/v1/agents/:id/memory/search?q=&limit=12` | FTS5 BM25 search → `{ query, data: [{ path, snippet, score }] }`. |
 | POST | `/v1/agents/:id/memory/dream` | Starts a reflection run (new `kind: "dream"` thread) using `dreaming.md` (or `{ instructions }`). Returns `{ thread, runId, queued }`. |
 
-Memory files are plain markdown under the agent repo's `.memory/` (`users/`, `projects/`, `reference/`, `feedback/`, `MEMORY.md`). The generated `.memory/index.md` is injected into `AGENTS.md`; the agent can read/write these files itself during a run and everything is committed after the run.
+The agent maintains its own memory with `write_file` / `shell` during a run: the repository is re-indexed (FTS5) and auto-committed after each run.
 
 ### Secrets
 
@@ -352,7 +434,7 @@ Memory files are plain markdown under the agent repo's `.memory/` (`users/`, `pr
 | DELETE | `/v1/agents/:id/secrets/:name` | `{ deleted, name }`. |
 | GET / PUT / DELETE | `/v1/secrets/:name` | Global secrets (e.g. `MISTRAL_API_KEY`). |
 
-Agent env = global secrets overridden by agent secrets; injected into harness child processes (OpenCode sessions run under the OpenCode server, so secrets are mainly for mock/CLI harnesses and transcription).
+Agent env = global secrets overridden by agent secrets; available to the `shell` tool and to transcription. Setting `MISTRAL_API_KEY` globally switches the Mistral harness, live voice and transcription to the vault key immediately.
 
 ### Threads, messages, runs
 
@@ -383,7 +465,7 @@ Agent env = global secrets overridden by agent secrets; injected into harness ch
 }
 ```
 
-`kind`: `chat`, `routine`, `dream`, `subagent`, `webhook`. `channel`: `web`, `webhook`, `email`, … (free-form label).
+`kind`: `chat`, `voice`, `routine`, `dream`, `subagent`, `webhook`. `channel`: `web`, `voice`, `webhook`, `email`, … (free-form label).
 
 **Message object**
 
@@ -403,11 +485,11 @@ Agent env = global secrets overridden by agent secrets; injected into harness ch
 ```json
 {
   "id": "run_...", "threadId": "thr_...", "agentId": "agt_...", "messageId": "msg_...", "userMessageId": "msg_...",
-  "parentRunId": null, "harness": "opencode", "status": "succeeded", "error": null,
-  "usage": { "input": 5459, "output": 10, "reasoning": 7, "cacheRead": 4724, "cacheWrite": 0, "cost": 0 },
-  "model": "opencode-go/muse-ember-1.1-free",
+  "parentRunId": null, "harness": "mistral", "status": "succeeded", "error": null,
+  "usage": { "input": 7621, "output": 118, "reasoning": 51, "cacheRead": 5120, "cacheWrite": 0, "cost": 0 },
+  "model": "mistral-large-4",
   "queuedAt": 1797..., "startedAt": 1797..., "ackAt": 1797..., "firstTokenAt": 1797..., "endedAt": 1797...,
-  "durationMs": 5035, "ttftMs": 4998, "dispatchMs": 969, "finishReason": "stop", "meta": { "finishReason": "stop", "promptChars": 38 }
+  "durationMs": 4550, "ttftMs": 1151, "dispatchMs": 1123, "finishReason": "stop", "meta": { "finishReason": "stop", "promptChars": 112 }
 }
 ```
 
@@ -449,14 +531,39 @@ Each firing creates a `kind: "routine"` thread (title `"<name> — YYYY-MM-DD HH
 
 ---
 
-## 6. Frontend recipes
+## 7. Frontend recipes
 
-### Voice → agent (recorded blob, non-streaming)
+### Voice HUD: live captions + agent activity
 
 ```js
-const rec = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-// on stop:
-const blob = new Blob(chunks, { type: 'audio/webm' });
+const es = new EventSource('http://127.0.0.1:4517/v1/events?types=voice,thread.text.delta,thread.reasoning.delta,thread.tool.started,thread.tool.completed,thread.run.completed');
+es.onmessage = (m) => {
+  const ev = JSON.parse(m.data);
+  switch (ev.type) {
+    case 'voice.state':            setListeningState(ev.data.state); break;             // listening / thinking / paused / error
+    case 'voice.transcript.delta': setLiveCaption(ev.data.text); break;                 // full current partial transcript
+    case 'voice.transcript.final': clearLiveCaption(ev.data.text); break;               // utterance sent to the agent
+    case 'thread.text.delta':      appendReply(ev.data.runId, ev.data.delta); break;    // agent's streamed answer
+    case 'thread.tool.started':    showAction(ev.data.name, ev.data.input); break;      // e.g. computer_click, computer_type
+    case 'voice.result':           finishTurn(ev.data.text, ev.data.status); break;
+  }
+};
+```
+
+### Control listening
+
+```js
+await fetch('http://127.0.0.1:4517/v1/voice/pause', { method: 'POST' });   // stop mic + WS, state "paused"
+await fetch('http://127.0.0.1:4517/v1/voice/resume', { method: 'POST' });  // reconnect → "listening"
+await fetch('http://127.0.0.1:4517/v1/voice/stop', { method: 'POST' });    // "idle"
+// typed command or test without microphone:
+await fetch('http://127.0.0.1:4517/v1/voice/say', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Ouvre le terminal' }) });
+```
+
+### Uploaded audio → transcription (alternative input)
+
+```js
+// Raw blob (MediaRecorder audio/webm) → JSON text
 const res = await fetch('http://127.0.0.1:4517/v1/audio/transcriptions?language=fr', {
   method: 'POST',
   headers: { 'content-type': blob.type },
@@ -466,23 +573,17 @@ const { text } = await res.json();
 await fetch(`http://127.0.0.1:4517/v1/threads/${threadId}/messages?stream=1`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }),
 });
-```
 
-### Voice → live captions (streaming)
-
-```js
+// Streaming transcription SSE (same file):
 const fd = new FormData();
 fd.append('file', blob, 'voice.webm');
 fd.append('stream', 'true');
 fd.append('language', 'fr');
-const res = await fetch('http://127.0.0.1:4517/v1/audio/transcriptions', { method: 'POST', body: fd });
-const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-// parse SSE frames "data: {...}\n\n":
-//   transcription.text.delta → append json.text to the live transcript
-//   transcription.done       → final json.text (+ usage, durationMs)
+const sres = await fetch('http://127.0.0.1:4517/v1/audio/transcriptions', { method: 'POST', body: fd });
+// parse frames "data: {...}\n\n": transcription.text.delta → append json.text; transcription.done → final json.text
 ```
 
-### SSE reconnect pattern
+### SSE reconnect pattern (thread view)
 
 ```js
 let lastSeq = 0;
@@ -494,7 +595,7 @@ function connect() {
     handle(ev);
   };
 }
-// On page load: GET /v1/threads/:id/messages for history, then connect with since=<oldest needed seq> or since=<thread event head>.
+// On page load: GET /v1/threads/:id/messages for history, then connect with since=<oldest needed seq> or since=<thread head>.
 ```
 
 ### Rendering streamed parts
@@ -502,63 +603,74 @@ function connect() {
 - On `message.started`, render an empty assistant bubble for `data.message.id`.
 - `text.started` opens a text block (`data.partId`); append `text.delta.data.delta`; `text.ended` finalizes it.
 - `reasoning.*` renders a collapsible "thinking" block.
-- `tool.started` renders a tool card (`name`, `input`); `tool.delta`/`tool.input` update arguments; `tool.completed` shows `part.output`/`part.error`, `part.status`.
+- `tool.started` renders a tool card (`name`, `input`); `tool.delta`/`tool.input` update arguments; `tool.completed` shows `part.output`/`part.error`, `part.status`, `part.durationMs`.
 - `permission.requested` shows an approval card → POST decision.
 - `usage` updates token counters; `run.completed` / `run.failed` finalize with `data.message` (authoritative full message), `durationMs`, `ttftMs`.
 
-### Audio streaming caveat
-
-Send recordings as complete blobs (or chunks) to `/v1/audio/transcriptions` with `stream=true` to get token deltas while Mistral transcribes the uploaded file. Realtime microphone streaming via websocket is not exposed by this backend.
-
 ---
 
-## 7. Configuration
+## 8. Configuration
 
-Canonical environment variables (`src/config.ts`); legacy `SKYDIVE_*` names still work as fallbacks.
+Canonical environment variables (`src/config.ts`); legacy `SKYDIVE_*` names still work as fallbacks. `<home>/.env` and `./.env` are loaded automatically without overriding real environment variables.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `OPEN_SKYDIVE_HOST` | `127.0.0.1` | Bind host |
 | `OPEN_SKYDIVE_PORT` (or `PORT`) | `4517` | Bind port |
-| `OPEN_SKYDIVE_HOME` | `~/.open-skydive` | Data dir (`open-skydive.db`, `agents/`, `master.key`, `tmp/`) |
+| `OPEN_SKYDIVE_HOME` | `~/.open-skydive` | Data dir (`open-skydive.db`, `agents/`, `master.key`, `tmp/`, optional `.env`) |
 | `OPEN_SKYDIVE_API_KEY` | _(empty)_ | Require `Authorization: Bearer <key>` on `/v1/*` |
 | `OPEN_SKYDIVE_CORS_ORIGIN` | `*` | CORS origin |
-| `OPEN_SKYDIVE_OPENCODE_URL` / `OPENCODE_SERVER_URL` | _(empty)_ | Explicit OpenCode server URL |
-| `OPEN_SKYDIVE_OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD` | _(empty)_ | Explicit OpenCode password |
-| `OPEN_SKYDIVE_OPENCODE_SPAWN` | `1` | Allow spawning a managed `opencode serve` when no server is reachable |
-| `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` | _(empty)_ | Mistral key for transcription |
-| `OPEN_SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL |
-| `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | Default transcription model |
+| `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` | _(empty)_ | Mistral API key (agent + audio + voice); otherwise `MISTRAL_API_KEY` vault secret |
+| `OPEN_SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL (REST + WebSocket) |
+| `OPEN_SKYDIVE_MISTRAL_MODEL` | `mistral-large-4` | Agent model |
+| `OPEN_SKYDIVE_REASONING_EFFORT` | `low` | Mistral Large 4 reasoning effort (`low`/`medium`/`high`; empty to omit) |
+| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `16` | Max model↔tool iterations per run |
+| `OPEN_SKYDIVE_AGENT_MAX_HISTORY` | `16` | Max previous thread messages replayed as history |
+| `OPEN_SKYDIVE_AGENT_TIMEOUT_MS` | `180000` | Per-request Mistral API timeout |
+| `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | File transcription model |
+| `OPEN_SKYDIVE_REALTIME_MODEL` | `voxtral-mini-transcribe-realtime-3` | Realtime transcription model |
 | `OPEN_SKYDIVE_MAX_AUDIO_MB` | `100` | Max upload size for transcription |
 | `OPEN_SKYDIVE_TRANSCRIPTION_TIMEOUT_MS` | `180000` | Upstream transcription timeout |
+| `OPEN_SKYDIVE_VOICE_AUTOSTART` | `1` | Start live listening when the backend boots |
+| `OPEN_SKYDIVE_VOICE_LANGUAGE` | _(auto)_ | Language hint for realtime transcription |
+| `OPEN_SKYDIVE_VOICE_CONTEXT_BIAS` | _(empty)_ | Comma-separated vocabulary hints |
+| `OPEN_SKYDIVE_VOICE_DELAY_MS` | `480` | `target_streaming_delay_ms` for Mistral Realtime |
+| `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` | `800` | Wait after `turn.end` for trailing words before dispatching |
+| `OPEN_SKYDIVE_VOICE_SAMPLE_RATE` | `16000` | PCM sample rate (mic + realtime session) |
+| `OPEN_SKYDIVE_VOICE_AGENT` | `skydive` | Agent handle/id receiving voice commands |
+| `OPEN_SKYDIVE_VOICE_THREAD` | _(empty)_ | Force a specific thread id for voice commands |
+| `OPEN_SKYDIVE_MIC_CMD` | _(auto: parec → arecord)_ | Custom mic capture command (raw s16le mono PCM on stdout) |
+| `OPEN_SKYDIVE_CUA_DRIVER_BIN` | `cua-driver` | cua-driver binary name/path |
+| `OPEN_SKYDIVE_CUA_WAYLAND` | `1` | Run/use cua-driver with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` |
 | `OPEN_SKYDIVE_DEBUG` | _(unset)_ | Log unhandled API errors and run-hook errors |
 
-### OpenCode connection
+### Mistral & computer-use setup
 
-1. Explicit URL/password (`OPEN_SKYDIVE_OPENCODE_URL`, `OPEN_SKYDIVE_OPENCODE_PASSWORD`).
-2. Shared background service: `opencode service status` → URL, `~/.config/opencode/service.json` → password (HTTP Basic `opencode:<password>`).
-3. Managed child: `opencode serve --hostname 127.0.0.1 --port <free>` (password parsed from stdout).
-
-One multiplexed SSE connection (`/api/event`) serves every session/agent; events are demuxed by `sessionID`. Each thread reuses its OpenCode session (`threads.harness_session`), so provider prompt caches stay warm and dispatch is ~10–20 ms on follow-up turns.
+1. **Mistral key** — `MISTRAL_API_KEY` env var, `<home>/.env`, or the vault (`PUT /v1/secrets/MISTRAL_API_KEY` / `node scripts/secret.ts set MISTRAL_API_KEY --stdin < key.txt`). Resolution order: environment → agent vault secret → global vault secret. No OpenCode is needed.
+2. **Models** — `mistral-large-4` (agent, default), `voxtral-mini-transcribe-3` (files), `voxtral-mini-transcribe-realtime-3` (live voice). `GET /v1/models` lists tool-capable chat models.
+3. **Computer use** — the backend starts `cua-driver serve` on demand with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (Hyprland discovery + native capture + global input via `delivery_mode: "foreground"`). If an existing daemon was started without that flag it is restarted once. Without cua-driver, `hyprctl` (windows/focus), `grim` (screenshots) and `wtype` (keyboard) still work; mouse clicks require cua-driver. `GET /v1/computer/status` reports readiness.
+4. **Microphone** — `parec` (PulseAudio/PipeWire) is preferred, `arecord` (ALSA) is the fallback, or set `OPEN_SKYDIVE_MIC_CMD` to any command that writes 16 kHz mono signed-16-bit little-endian PCM to stdout. The live voice loop is started 150 ms after boot when a Mistral key is present.
 
 ---
 
-## 8. Performance notes
+## 9. Performance notes
 
-Measured on the development machine (Node 26, Linux arm64) with `npm run bench`:
+Measured with `npm run bench` (Node 26, Linux arm64, isolated server) and `node bench/bench.mjs --mistral`:
 
-- REST reads: ~0.3–0.8 ms p50 locally; 10k+ req/s with 24 concurrent clients on list endpoints.
-- Memory FTS5 search: ~0.2 ms p50, ~0.6 ms p95 (200-file corpus).
-- Mock harness end-to-end NDJSON turn: ~3 ms p50 round trip, ~440 runs/s across 16 concurrent threads.
-- SSE server→client event lag: ~1 ms; full replay of a thread log: ~1.7 ms.
-- OpenCode live turn (free model): first turn ≈ 5 s (provider latency, dispatch ≈ 1 s including session creation); follow-up turns on the same thread: dispatch ≈ 10–20 ms, TTFT ≈ provider TTFT (~1.1 s).
-- Mistral Voxtral transcription: 12 s webm/opus clip in ≈ 0.6–1.0 s.
+- REST reads: `GET /v1/agents` 0.07 ms p50, `GET /v1/threads` 0.09 ms p50, `GET .../messages` (120 messages) 0.87 ms p50; 24 concurrent clients reach ~18.6k req/s on thread listing.
+- Memory FTS5 search: 0.18 ms p50, 0.27 ms p95 (200-file corpus).
+- Mock harness end-to-end NDJSON turn: 3.0 ms p50 round trip, ~470 runs/s across 16 concurrent threads, 25 events per run.
+- SSE server→client lag ~0 ms locally; full thread replay 1.65 ms p50.
+- Live Mistral Large 4 (`reasoning_effort=low`): first turn dispatch ≈ 0.6 s / duration ≈ 1.8 s; follow-up turns ≈ 0.8–1.1 s; a `shell` tool turn ≈ 1.8 s wall time.
+- Live computer-use (focus window → type → Enter → shell verify): ≈ 8.8 s end-to-end (4 model calls + 1 screenshot).
+- Live voice: realtime WS handshake ~0.3 s; live delta latency follows the 480 ms streaming delay; finalized turn dispatched 800 ms after `turn.end`; voice command → Mistral reply ≈ 0.9 s for a one-word answer.
+- Mistral Voxtral transcription: 12 s webm/opus clip ≈ 0.6–1.0 s.
 
 Optimizations in place:
 
-- Zero runtime dependencies, native TypeScript strip (no build step), ~100 ms cold start.
-- Single persistent OpenCode SSE connection + persistent per-thread sessions.
-- SQLite WAL with `synchronous=NORMAL`, 256 MB mmap, cached prepared statements, single-transaction event writes; message rows flushed with a 200 ms write-behind timer and merged live from memory for reads.
-- Per-connection SSE writer coalescing all frames produced in the same tick into one socket write; slow consumers dropped at 4 MB buffered.
-- FTS5 indexes for memory, messages and skills; git log cached by HEAD; model catalog cached 60 s; harness probes cached 5 s.
-- Single next-timer scheduler (no polling); repo sync + auto-commit happens off the run-completion path.
+- Zero runtime dependencies, native TypeScript strip (no build step), ~150 ms cold start; one persistent SQLite WAL database (`synchronous=NORMAL`, 256 MB mmap, cached prepared statements, single-transaction event writes, write-behind 200 ms message flushes with live in-memory merge).
+- Per-connection SSE writer coalescing frames produced in the same tick into one socket write; slow consumers dropped at 4 MB buffered.
+- Mistral prompt caching: stable `AGENTS.md` system prefix, stable tool schemas; `usage.cacheRead` surfaces cached prompt tokens (the agent loop replays only compact text history, not previous tool payloads).
+- `reasoning_effort=low` by default for snappy tool loops; `parallel_tool_calls: false` to keep tool execution deterministic.
+- FTS5 indexes for memory, messages and skills; git log cached by HEAD; model catalog cached 5 min; harness probes cached 4 s; single next-timer scheduler; repo sync/auto-commit off the run-completion hot path.
+- Voice: one persistent WebSocket, 100 ms PCM frames, single flush timer per turn, immediate dispatch on `turn.start`; computer-use screenshots stay in the logical 1280×832 space (≈1.4k image tokens).
