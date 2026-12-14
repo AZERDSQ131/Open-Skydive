@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "skydive.logo",
+  "name": "Skydive HUD",
+  "version": "1.4.0",
+  "author": "local",
+  "description": "HUD Skydive minimaliste : logo fixe, pastille Listening et fenêtre de sélection des modèles d'IA et de transcription en direct.",
+  "kinds": ["service"],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}
