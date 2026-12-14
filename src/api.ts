@@ -81,7 +81,6 @@ import { getProbe, listHarnessStatuses, mistral, HARNESS_NAMES } from './harness
 import { AGENT_TOOLS } from './harness/tools.ts';
 import { computer } from './computer.ts';
 import { voice } from './voice.ts';
-import { resolveMistralKey } from './mistral_api.ts';
 import { startStreamingTranscription, transcribeAudio, transcriptionStatus } from './audio.ts';
 import type { TranscriptionInput } from './audio.ts';
 import { dbAll, dbGet } from './db.ts';

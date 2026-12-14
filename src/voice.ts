@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { CONFIG } from './config.ts';
-import { dbAll, dbGet } from './db.ts';
+import { dbGet } from './db.ts';
 import { publishGlobal } from './events.ts';
 import { findAgentRow, createAgent } from './agents.ts';
 import { createThread } from './threads.ts';
@@ -371,10 +371,6 @@ class VoiceService {
       }
       if (!agent) throw new Error('failed to resolve the voice agent');
       this.agentId = agent.id;
-      if (agent.harness !== 'mistral') {
-        // Voice commands always run on Mistral.
-        dbGet('SELECT 1');
-      }
     }
     if (!this.threadId) {
       if (CONFIG.voiceThread) {
