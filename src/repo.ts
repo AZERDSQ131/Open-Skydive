@@ -181,6 +181,7 @@ export async function gitCommit(agentId: string, message: string): Promise<{ com
         '-c', 'commit.gpgsign=false',
         'commit', '-q', '--no-verify', '-m', message,
       ]);
+      logCache.delete(agentId);
       const sha = (await git(agentId, ['rev-parse', 'HEAD'])).stdout.trim();
       return { committed: true, sha };
     } catch (err) {
@@ -189,18 +190,36 @@ export async function gitCommit(agentId: string, message: string): Promise<{ com
   });
 }
 
-export async function gitLog(agentId: string, limit = 30): Promise<Array<{ sha: string; message: string; author: string; timestamp: number }>> {
+export interface GitVersion {
+  sha: string;
+  message: string;
+  author: string;
+  timestamp: number;
+}
+
+// git log is a subprocess (~6-8 ms); cache it keyed by HEAD so detail views stay sub-millisecond.
+const logCache = new Map<string, { at: number; head: string; entries: GitVersion[]; complete: boolean }>();
+
+export async function gitLog(agentId: string, limit = 30): Promise<GitVersion[]> {
   const dir = agentRepoDir(agentId);
   if (!existsSync(join(dir, '.git'))) return [];
-  const r = await git(agentId, ['log', `-n`, String(Math.max(1, Math.min(limit, 200))), '--format=%H%x1f%s%x1f%an%x1f%ct'], { allowFail: true });
+  const n = Math.max(1, Math.min(limit, 200));
+  const head = gitHead(agentId);
+  const cached = logCache.get(agentId);
+  if (head && cached && cached.head === head && now() - cached.at < 5000 && (n <= cached.entries.length || cached.complete)) {
+    return cached.entries.slice(0, n);
+  }
+  const r = await git(agentId, ['log', '-n', '200', '--format=%H%x1f%s%x1f%an%x1f%ct'], { allowFail: true });
   if (r.code !== 0) return [];
-  return r.stdout
+  const entries: GitVersion[] = r.stdout
     .split('\n')
     .filter(Boolean)
     .map((line) => {
       const [sha, message, author, ts] = line.split('\x1f');
       return { sha, message, author, timestamp: Number(ts) * 1000 };
     });
+  if (head) logCache.set(agentId, { at: now(), head, entries, complete: entries.length < 200 });
+  return entries.slice(0, n);
 }
 
 export async function gitShow(agentId: string, sha: string): Promise<{ sha: string; message: string; diff: string; stat: string; timestamp: number }> {
@@ -234,6 +253,7 @@ export async function gitRestore(agentId: string, sha: string, message = ''): Pr
       '-c', 'user.name=Open-Skydive', '-c', 'user.email=agent@open-skydive.local', '-c', 'commit.gpgsign=false',
       'commit', '-q', '--no-verify', '--allow-empty', '-m', message || `open-skydive: restore ${sha.slice(0, 10)}`,
     ]);
+    logCache.delete(agentId);
     const head = (await git(agentId, ['rev-parse', 'HEAD'])).stdout.trim();
     return { sha: head };
   });

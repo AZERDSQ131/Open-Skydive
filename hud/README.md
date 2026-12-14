@@ -1,6 +1,6 @@
-# Skydive HUD — floating logo, pill and Models window
+# Open-Skydive HUD — floating logo, pill and Models window
 
-A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at the top center of the desktop and provides a minimal, OpenAI-style model picker. Everything runs inside the existing Omarchy Shell / Quickshell process: no Electron app, no normal client window, no animation.
+A compact Omarchy Shell plugin (`skydive.logo`) that puts the Open-Skydive mark at the top center of the desktop and provides a minimal, OpenAI-style model picker. Everything runs inside the existing Omarchy Shell / Quickshell process: no Electron app, no normal client window, no animation.
 
 ## What you get
 
@@ -13,7 +13,7 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 - **Models window** (`Modèles`), opened by clicking the pill (outside the stop button).
   - Same frosted warm-beige palette as the pill, flat and minimal, neutral black/white controls.
   - **Modèle d'IA**: searchable list of every model reported by `opencode models`, with provider filters (`Tous`, `opencode-go`, `mistral`, `opencode`, `deepseek`, …). On this machine that is 60 models.
-  - **Transcription en direct**: the three Mistral Voxtral models exposed by the Skydive backend (`src/audio.ts`): `voxtral-mini-transcribe-3` (default), `voxtral-small-transcribe-3`, `voxtral-mini-latest`.
+  - **Transcription en direct**: the three Mistral Voxtral models exposed by the Open-Skydive backend (`src/audio.ts`): `voxtral-mini-transcribe-3` (default), `voxtral-small-transcribe-3`, `voxtral-mini-latest`.
   - Choosing models updates a local draft; the single **Enregistrer** button applies both selections to `~/.config/skydive/settings.json` and hides the window.
   - Closing without saving (top-right **✕**, **Escape**, or a click on the dimmed backdrop) hides the window and discards the draft. The footer has no "Masquer" / "Masquer le widget" buttons.
 - **Hide / restore shortcuts** (optional Hyprland bindings, installed separately):

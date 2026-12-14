@@ -60,8 +60,21 @@ src/
 test/
   helpers.ts         Spawns an isolated server, API/SSE helpers
   api.test.ts        REST API tests (agents, repo, memory, skills, auth...)
-  turns.test.ts      Streaming, SSE, queueing, interrupts, permissions, routines...
+  turns.test.ts      Streaming, SSE, queueing, interrupts, permissions, subagents...
+  routines.test.ts   Cron/timezone/DST parsing and scheduler API tests
+  live.test.ts       Live harness / transcription integration tests
+bench/
+  bench.mjs          Zero-dependency benchmark harness (spawns an isolated server)
+scripts/
+  doctor.ts          Local runtime / harness / transcription / data-dir diagnostics
+hud/
+  Service.qml        Omarchy Shell plugin: floating logo, Listening pill, Models window
+  manifest.json      Plugin manifest (skydive.logo)
+  install.sh         Installs/updates the plugin and enables it in shell.json
+  logo.png           HUD copy of the logo mark
+  README.md          HUD controls, settings schema, IPC commands, shortcuts
 docs/
+  API.md             REST API, streaming and event reference
   computer-use-python.md   Computer-use research and universal architecture
 open-skydive-logo.svg      600 x 600 vector logo source
 open-skydive-logo.png      1024 x 1024 transparent export
@@ -80,6 +93,12 @@ npm run dev
 
 # run the test suite
 npm test
+
+# benchmark the backend (in-process mock harness by default)
+npm run bench
+
+# check the local runtime, OpenCode harness, Mistral transcription and data dir
+npm run doctor
 ```
 
 Health and discovery:
