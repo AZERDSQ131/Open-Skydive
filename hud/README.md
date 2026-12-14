@@ -14,13 +14,12 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
   - Same frosted warm-beige palette as the pill, flat and minimal, neutral black/white controls.
   - **Modèle d'IA**: searchable list of every model reported by `opencode models`, with provider filters (`Tous`, `opencode-go`, `mistral`, `opencode`, `deepseek`, …). On this machine that is 60 models.
   - **Transcription en direct**: the three Mistral Voxtral models exposed by the Skydive backend (`src/audio.ts`): `voxtral-mini-transcribe-3` (default), `voxtral-small-transcribe-3`, `voxtral-mini-latest`.
-  - Selection is written immediately to `~/.config/skydive/settings.json`.
-  - The window can be hidden in four ways: the **Masquer** button, the top-right **✕**, **Escape**, or a click on the dimmed backdrop.
-  - **Masquer le widget** hides the floating logo and pill too.
+  - Choosing models updates a local draft; the single **Enregistrer** button applies both selections to `~/.config/skydive/settings.json` and hides the window.
+  - Closing without saving (top-right **✕**, **Escape**, or a click on the dimmed backdrop) hides the window and discards the draft. The footer has no "Masquer" / "Masquer le widget" buttons.
 - **Hide / restore shortcuts** (optional Hyprland bindings, installed separately):
-  - `Super + Shift + Alt + S` — show/hide the floating widget.
+  - `Super + Shift + Alt + S` — show/hide the floating logo + pill widget (also available over IPC: `hideWidget`, `showWidget`, `toggleWidget`).
   - `Super + Shift + Alt + O` — open the Models window.
-  - When the widget is hidden, these still work through the plugin's IPC handler.
+  - Both still work when the widget is hidden, through the plugin's IPC handler. The footer of the Models window shows the widget shortcut as a hint.
 
 ## Files
 
@@ -78,7 +77,7 @@ These chords were unused before adding them in this setup.
 - `transcriptionModel` — one of `voxtral-mini-transcribe-3`, `voxtral-small-transcribe-3`, `voxtral-mini-latest`.
 - `widgetHidden` — `true` hides the logo + pill; restore with the shortcut or IPC.
 
-The file is watched live, so external edits update the UI as well.
+The file is watched live, so external edits update the UI as well. UI model selections stay in memory until **Enregistrer** is pressed; `widgetHidden` is persisted by `toggleWidget` / `hideWidget` / `showWidget`.
 
 ## IPC API
 
@@ -94,9 +93,10 @@ omarchy-shell skydive.logo hideWidget
 omarchy-shell skydive.logo showWidget
 omarchy-shell skydive.logo selectAiModel 'opencode-go/gpt-5.6-luna'
 omarchy-shell skydive.logo selectTranscriptionModel 'voxtral-mini-transcribe-3'
+omarchy-shell skydive.logo saveSettings
 ```
 
-`status` returns JSON with `widgetHidden`, `settingsOpen`, `listening`, `aiModel`, `transcriptionModel`.
+`selectAiModel` / `selectTranscriptionModel` change the draft only; call `saveSettings` to persist both selections (same as the **Enregistrer** button) or `closeSettings` to discard. `status` returns JSON with `widgetHidden`, `settingsOpen`, `listening`, `aiModel`, `transcriptionModel`, `savedAiModel`, `savedTranscriptionModel`.
 
 ## Model sources
 
@@ -109,9 +109,11 @@ omarchy-shell skydive.logo selectTranscriptionModel 'voxtral-mini-transcribe-3'
 - The stop button on the pill is neutral black (`#242424 → #0d0d0d`) with an off-white glyph.
 - Geometry of the fixed widget: `widgetWidth: 168`, `widgetHeight: 172`, `logoSize: 94`, `logoY: 36`, pill `138 × 44` at `y: 112`. No timers or animations move it.
 - `OverlayWindow` (from `qs.Ui`) is used for the Models window so it gets exclusive keyboard focus while open (for search and Escape) and unmaps completely when hidden. The HUD layer stays input-transparent except for the pill.
+- The Models window footer contains only the **Enregistrer** action (plus the subtle shortcut hint); there are no separate "Masquer" or "Masquer le widget" buttons. Clicking **✕**, pressing **Escape**, or clicking the backdrop hides the window and cancels unsaved changes.
 - All displayed model strings from the local CLI are rendered as `Text.PlainText`.
 
 ## Remove
 
-- Hide temporarily: **Masquer le widget** button or `Super + Shift + Alt + S`.
+- Hide the floating widget: `Super + Shift + Alt + S` (or `omarchy-shell skydive.logo toggleWidget`).
+- Hide the Models window without saving: **✕**, **Escape**, or click the backdrop; save and hide with **Enregistrer**.
 - Remove permanently: delete `skydive.logo` from `plugins` in `~/.config/omarchy/shell.json` and run `omarchy restart shell`.

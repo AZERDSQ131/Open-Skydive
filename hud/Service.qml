@@ -21,9 +21,11 @@ Item {
   property bool settingsOpen: false
   property bool widgetHidden: false
 
-  // Sélections persistées dans ~/.config/skydive/settings.json
+  // Sélection en cours dans la fenêtre (brouillon) et sélection enregistrée.
   property string aiModel: "opencode-go/deepseek-v4.1-flash"
   property string transcriptionModel: "voxtral-mini-transcribe-3"
+  property string savedAiModel: "opencode-go/deepseek-v4.1-flash"
+  property string savedTranscriptionModel: "voxtral-mini-transcribe-3"
   readonly property string configDir: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/skydive"
   readonly property string configPath: configDir + "/settings.json"
 
@@ -35,7 +37,6 @@ Item {
   property var filteredModels: []
   property bool modelsLoaded: false
   property bool modelsFromCli: false
-  property string savedNotice: ""
 
   // Catalogue local de secours si `opencode models` n'est pas disponible.
   readonly property var fallbackAiModels: [
@@ -83,44 +84,53 @@ Item {
     var parsed = null
     try { parsed = JSON.parse(String(raw || "")) } catch (e) { parsed = null }
     if (!parsed || typeof parsed !== "object") return
-    if (typeof parsed.aiModel === "string" && parsed.aiModel.trim() !== "")
-      root.aiModel = parsed.aiModel.trim()
-    if (typeof parsed.transcriptionModel === "string" && parsed.transcriptionModel.trim() !== "")
-      root.transcriptionModel = parsed.transcriptionModel.trim()
+    if (typeof parsed.aiModel === "string" && parsed.aiModel.trim() !== "") {
+      root.savedAiModel = parsed.aiModel.trim()
+      root.aiModel = root.savedAiModel
+    }
+    if (typeof parsed.transcriptionModel === "string" && parsed.transcriptionModel.trim() !== "") {
+      root.savedTranscriptionModel = parsed.transcriptionModel.trim()
+      root.transcriptionModel = root.savedTranscriptionModel
+    }
     root.widgetHidden = parsed.widgetHidden === true
     if (root.widgetHidden) root.settingsOpen = false
   }
 
   function persist() {
     settingsFile.setText(JSON.stringify({
-      aiModel: root.aiModel,
-      transcriptionModel: root.transcriptionModel,
+      aiModel: root.savedAiModel,
+      transcriptionModel: root.savedTranscriptionModel,
       widgetHidden: root.widgetHidden
     }, null, 2) + "\n")
   }
 
-  function flashSaved() {
-    root.savedNotice = "Enregistré"
-    savedNoticeTimer.restart()
-  }
-
   function selectAiModel(id) {
     var value = String(id || "")
-    if (root.aiModel === value) return
+    if (value === "") return
     root.aiModel = value
-    root.persist()
-    root.flashSaved()
   }
 
   function selectTranscriptionModel(id) {
     var value = String(id || "")
-    if (root.transcriptionModel === value) return
+    if (value === "") return
     root.transcriptionModel = value
+  }
+
+  // Bouton « Enregistrer » : applique les deux sélections puis masque la fenêtre.
+  function saveSettings() {
+    root.savedAiModel = root.aiModel
+    root.savedTranscriptionModel = root.transcriptionModel
     root.persist()
-    root.flashSaved()
+    root.settingsOpen = false
+  }
+
+  function discardDraft() {
+    root.aiModel = root.savedAiModel
+    root.transcriptionModel = root.savedTranscriptionModel
   }
 
   function openSettings() {
+    root.discardDraft()
     root.settingsOpen = true
     if (!modelsProcess.running) modelsProcess.running = true
     Qt.callLater(function() {
@@ -131,7 +141,9 @@ Item {
     })
   }
 
+  // ✕, Échap, clic extérieur : masque la fenêtre sans enregistrer.
   function closeSettings() {
+    if (root.settingsOpen) root.discardDraft()
     root.settingsOpen = false
   }
 
@@ -142,16 +154,20 @@ Item {
 
   function toggleWidget() {
     root.widgetHidden = !root.widgetHidden
-    if (root.widgetHidden) root.settingsOpen = false
+    if (root.widgetHidden) {
+      root.discardDraft()
+      root.settingsOpen = false
+    }
     root.persist()
-    root.flashSaved()
   }
 
   function setWidgetHidden(hidden) {
     root.widgetHidden = hidden === true
-    if (root.widgetHidden) root.settingsOpen = false
+    if (root.widgetHidden) {
+      root.discardDraft()
+      root.settingsOpen = false
+    }
     root.persist()
-    root.flashSaved()
   }
 
   // ------------------------------------------------------------ modèle listing
@@ -253,13 +269,6 @@ Item {
     onFileChanged: reload()
   }
 
-  Timer {
-    id: savedNoticeTimer
-    interval: 1800
-    repeat: false
-    onTriggered: root.savedNotice = ""
-  }
-
   Commons.ShellIpc {
     target: "skydive.logo"
     function toggleWidget(): void { root.toggleWidget() }
@@ -270,13 +279,16 @@ Item {
     function toggleSettings(): void { root.toggleSettings() }
     function selectAiModel(id: string): void { root.selectAiModel(id) }
     function selectTranscriptionModel(id: string): void { root.selectTranscriptionModel(id) }
+    function saveSettings(): void { root.saveSettings() }
     function status(): string {
       return JSON.stringify({
         widgetHidden: root.widgetHidden,
         settingsOpen: root.settingsOpen,
         listening: root.listening,
         aiModel: root.aiModel,
-        transcriptionModel: root.transcriptionModel
+        transcriptionModel: root.transcriptionModel,
+        savedAiModel: root.savedAiModel,
+        savedTranscriptionModel: root.savedTranscriptionModel
       })
     }
   }
@@ -1018,76 +1030,40 @@ Item {
           Text {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - footerButtons.width - 16
-            text: root.savedNotice !== ""
-              ? "✓  " + root.savedNotice
-              : "Super + Shift + Alt + S  ·  afficher/masquer le widget"
-            color: root.savedNotice !== "" ? "#392d40" : "#97878e"
+            width: parent.width - saveButton.width - 16
+            text: "Super + Shift + Alt + S  ·  afficher/masquer le widget"
+            color: "#97878e"
             font.family: "Adwaita Sans"
             font.pixelSize: 11
-            font.weight: root.savedNotice !== "" ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
             textFormat: Text.PlainText
           }
 
-          Row {
-            id: footerButtons
+          Rectangle {
+            id: saveButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            width: 118
+            height: 36
+            radius: 18
+            color: saveMouse.containsMouse ? "#000000" : "#19171b"
 
-            Rectangle {
-              id: toggleWidgetButton
-              width: 152
-              height: 36
-              radius: 18
-              color: toggleWidgetMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.07) : "transparent"
-              border.width: 1
-              border.color: toggleWidgetMouse.containsMouse ? Qt.rgba(0.22, 0.17, 0.25, 0.32) : Qt.rgba(0.22, 0.17, 0.25, 0.20)
-
-              Text {
-                anchors.centerIn: parent
-                text: root.widgetHidden ? "Afficher le widget" : "Masquer le widget"
-                color: "#392d40"
-                font.family: "Adwaita Sans"
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                textFormat: Text.PlainText
-              }
-
-              MouseArea {
-                id: toggleWidgetMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.toggleWidget()
-              }
+            Text {
+              anchors.centerIn: parent
+              text: "Enregistrer"
+              color: "#fbf4f0"
+              font.family: "Adwaita Sans"
+              font.pixelSize: 12
+              font.weight: Font.DemiBold
+              textFormat: Text.PlainText
             }
 
-            Rectangle {
-              id: hideWindowButton
-              width: 96
-              height: 36
-              radius: 18
-              color: hideMouse.containsMouse ? "#000000" : "#19171b"
-
-              Text {
-                anchors.centerIn: parent
-                text: "Masquer"
-                color: "#fbf4f0"
-                font.family: "Adwaita Sans"
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                textFormat: Text.PlainText
-              }
-
-              MouseArea {
-                id: hideMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.closeSettings()
-              }
+            MouseArea {
+              id: saveMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.saveSettings()
             }
           }
         }
