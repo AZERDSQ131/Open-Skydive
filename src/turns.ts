@@ -797,7 +797,7 @@ function finishWaiter(runId: string, outcome: RunOutcome): void {
       try {
         fn(outcome);
       } catch (err) {
-        if (process.env.SKYDIVE_DEBUG) console.error('[run-hook] error', err);
+        if (process.env.OPEN_SKYDIVE_DEBUG || process.env.SKYDIVE_DEBUG) console.error('[run-hook] error', err);
       }
     }
   }
