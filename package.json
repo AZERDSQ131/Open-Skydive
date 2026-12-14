@@ -1,0 +1,20 @@
+{
+  "name": "skydive-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Skydive-style agent backend with pluggable harnesses (OpenCode, Hermes, OpenClaw, generic CLI, mock). Zero runtime dependencies. Node >= 24.",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "skydive-server": "./src/server.ts"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "bench": "node bench/bench.mjs",
+    "doctor": "node scripts/doctor.ts"
+  }
+}

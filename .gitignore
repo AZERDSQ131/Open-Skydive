@@ -1,0 +1,8 @@
+node_modules/
+.skydive/
+.env
+.env.*
+*.key
+*.pem
+*.log
+.DS_Store
