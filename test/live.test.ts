@@ -154,6 +154,36 @@ describe('Live Mistral Large 4 agent', () => {
     assert.ok(done.data.message.parts.some((p: any) => p.type === 'tool' && p.name === 'shell' && p.status === 'completed'));
   });
 
+  it('controls the system through the omarchy CLI tool', async (t) => {
+    if (!ready) {
+      t.skip('MISTRAL_API_KEY not configured for live tests');
+      return;
+    }
+    let hasOmarchy = false;
+    try {
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('omarchy', ['version'], { timeout: 5000, stdio: 'ignore' });
+      hasOmarchy = true;
+    } catch {}
+    if (!hasOmarchy) {
+      t.skip('omarchy CLI is not installed on this machine');
+      return;
+    }
+    const agent = await s.api('POST', '/v1/agents', { name: 'Mistral Omarchy', purpose: 'Use the omarchy CLI for system actions.', harness: 'mistral' });
+    const thread = await s.api('POST', '/v1/threads', { agentId: agent.data.id });
+    const lines = await postNdjson(`${s.url}/v1/threads/${thread.data.id}/messages?stream=1`, {
+      text: 'You must use the omarchy tool to run this exact command: version . Then reply with its exact output only.',
+    });
+    const done = lines.find((l) => l.type === 'run.completed' || l.type === 'run.failed');
+    assert.equal(done?.type, 'run.completed', JSON.stringify(done?.data?.error));
+    const started = lines.find((l) => l.type === 'tool.started' && l.data.name === 'omarchy');
+    assert.ok(started, 'omarchy tool was called');
+    const completed = lines.find((l) => l.type === 'tool.completed' && l.data.part.name === 'omarchy');
+    assert.equal(completed?.data?.part?.status, 'completed', JSON.stringify(completed?.data?.part).slice(0, 300));
+    assert.match(completed?.data?.part?.output || '', /exit_code: 0/);
+    assert.match(done.data.message.text, /\d+\.\d+/);
+  });
+
   it('asks for permission when confirmShell is enabled and runs after approval', async (t) => {
     if (!ready) {
       t.skip('MISTRAL_API_KEY not configured for live tests');

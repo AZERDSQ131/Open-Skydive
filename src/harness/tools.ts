@@ -151,6 +151,19 @@ export const AGENT_TOOLS: Array<Record<string, any>> = [
     },
   ),
   fn(
+    'omarchy',
+    'Run an Omarchy system command on the user\'s PC (volume, brightness, Wi-Fi, Bluetooth, theme, wallpaper, screenshots/OCR, windows, notifications, reminders, power, packages, launchers, shell/bar/dock settings…). Pass only the arguments after "omarchy", e.g. "audio output volume raise", "brightness display 70%", "network wifi toggle", "theme set tokyo-night", "capture screenshot region copy", "notification send \\"Title\\" \\"Body\\"". Run "commands" (or "commands --json") to list every command, and "<group> --help" for exact syntax. Prefer this over clicking through system settings for OS-level actions. Returns exit code, stdout and stderr.',
+    {
+      type: 'object',
+      properties: {
+        args: { type: 'string', description: 'Arguments after the omarchy binary, e.g. "audio output volume +10" or "system lock".' },
+        timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000, description: 'Timeout in ms (default 20000).' },
+      },
+      required: ['args'],
+      additionalProperties: false,
+    },
+  ),
+  fn(
     'shell',
     'Run a shell command with bash on the user\'s computer (files, scripts, package/tool CLIs, network, system info). Use this when a command or script is more reliable than clicking, or to inspect files. Returns exit code, stdout and stderr. Prefer the agent workspace as working directory unless another path is needed.',
     {
@@ -299,6 +312,20 @@ export async function executeTool(name: string, rawArgs: any, ctx: ToolContext):
         const ms = Math.max(100, Math.min(10000, Number(args.ms) || 500));
         await new Promise((r) => setTimeout(r, ms));
         return { text: `Waited ${ms} ms.` };
+      }
+      case 'omarchy': {
+        const omarchyArgs = String(args.args ?? args.command ?? '').trim();
+        if (!omarchyArgs) return { text: 'ERROR: args is required (run `omarchy commands` to see available commands)', isError: true };
+        const timeoutMs = Math.max(1000, Math.min(120000, Number(args.timeout_ms) || 20000));
+        const r = await runShell(`omarchy ${omarchyArgs}`, ctx.workspace, ctx.env, timeoutMs);
+        const out = truncate(r.stdout || '', 12000);
+        const err = truncate(r.stderr || '', 6000);
+        const parts = [`exit_code: ${r.code ?? 'null'}${r.timedOut ? ` (timed out after ${timeoutMs} ms)` : ''}`];
+        if (out) parts.push(`stdout:\n${out}`);
+        if (err) parts.push(`stderr:\n${err}`);
+        if (!out && !err) parts.push('(no output)');
+        const isError = r.code !== 0 || r.timedOut;
+        return { text: parts.join('\n'), isError };
       }
       case 'shell': {
         const command = String(args.command ?? '').trim();

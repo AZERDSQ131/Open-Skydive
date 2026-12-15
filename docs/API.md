@@ -136,7 +136,7 @@ GET /v1/events?types=voice,thread.text.delta,thread.tool.started,thread.tool.com
 | `tool.delta` | `messageId`, `toolCallId`, `delta` | Partial raw tool input fragment. |
 | `tool.input` | `messageId`, `partId`, `toolCallId`, `name`, `input`, `inputRaw` | Tool input completed/parsed. |
 | `tool.completed` | `messageId`, `partId`, `toolCallId`, `part` | Tool finished (`part.status`: `completed`/`error`, `part.output` truncated & sanitized, `part.error?`, `part.durationMs?`). |
-| `permission.requested` | `requestId`, `runId`, `threadId`, `agentId`, `messageId`, `action`, `resources[]`, `message`, `metadata` | Gated action needs approval (`confirmShell` / `confirmComputer`). Auto-approved immediately unless `agent.settings.autoApprove === false`. |
+| `permission.requested` | `requestId`, `runId`, `threadId`, `agentId`, `messageId`, `action`, `resources[]`, `message`, `metadata` | Gated action needs approval (`confirmShell` / `confirmSystem` / `confirmComputer`). Auto-approved immediately unless `agent.settings.autoApprove === false`. |
 | `permission.resolved` | `requestId`, `runId`, `decision`, `auto`, `ok` | Decision delivered to the harness. |
 | `usage` | `runId`, `usage` (`input`, `output`, `reasoning?`, `cacheRead`, `cacheWrite`, `cost?`), `model` | Token usage updated (cumulative across tool steps for the run; `cacheRead` = Mistral cached prompt tokens). |
 | `run.completed` | `runId`, `status` (`succeeded` \| `interrupted`), `message` (final), `run`, `usage`, `model`, `durationMs`, `ttftMs`, `dispatchMs`, `startedAt`, `endedAt`, `error?` | Terminal event. `message.status` is `complete` or `interrupted`. |
@@ -176,6 +176,7 @@ POST /v1/threads/:id/permissions/:requestId
 Response `{ ok, requestId, decision }`. Unknown/pending-less request → `404 permission_not_found`. With `agent.settings.autoApprove: true` (default) the backend answers `allow` itself (`permission.resolved` has `auto: true`). Set `settings.autoApprove: false` on the agent (`PATCH /v1/agents/:id`) to drive approvals from the UI, and enable the gates you want:
 
 - `settings.confirmShell: true` — every `shell` tool call asks permission first (`action: "shell"`, `resources: ["<command>"]`).
+- `settings.confirmSystem: true` — every `omarchy` CLI call asks permission first (`action: "omarchy"`, `resources: ["<args>"]`). `confirmShell` also gates `omarchy`.
 - `settings.confirmComputer: true` — every `computer_*` action asks permission first.
 
 A denied action returns `DENIED: the user refused this action…` to the model as the tool result, so it can adapt instead of retrying blindly.
@@ -194,6 +195,7 @@ A denied action returns `DENIED: the user refused this action…` to the model a
 | `computer_focus_window` | Focus by `title` substring, `pid`, or `window_id`. |
 | `computer_launch_app` | Launch an app/command (`name`, optional `args[]`); spawned detached. |
 | `computer_wait` | Sleep 100–10000 ms (let the UI update). |
+| `omarchy` | Run an **Omarchy CLI** command (`args`, `timeout_ms?`) — volume, brightness, Wi-Fi, Bluetooth, theme/wallpaper/fonts, screenshots/OCR/recording, windows/monitors, notifications, reminders, power/session, packages, launchers, bar/dock/menu. E.g. `audio output volume raise`, `brightness display 70%`, `network wifi toggle`, `capture screenshot region copy`. Run `omarchy commands` for the full catalog. |
 | `shell` | Run a bash command (`command`, `cwd?`, `timeout_ms?`), returns exit code/stdout/stderr. |
 | `read_file` | Read a UTF-8 file inside the agent workspace. |
 | `write_file` | Create/overwrite/append a file inside the agent workspace (use for `.memory/`, `soul.md`, `skills/`). |
@@ -207,8 +209,8 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 1. Ensures the default agent **`@skydive`** exists (harness `mistral`, model `mistral-large-4`, persona for a voice computer-use copilot) and a persistent thread with `kind: "voice"` (reused across commands and restarts).
 2. Connects to Mistral Realtime (`wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=voxtral-mini-transcribe-realtime-3`) with `session.update`: `audio_format: pcm_s16le @ 16 kHz`, `target_streaming_delay_ms: 480`, optional `language` / `context_bias`, **`turn_detection: {}`**.
 3. Captures the microphone with `parec` (PulseAudio/PipeWire) or `arecord` (ALSA) — or `OPEN_SKYDIVE_MIC_CMD` — and streams 100 ms PCM frames (`input_audio.append`).
-4. Live partial captions come from `transcription.text.delta`. When `turn.end` arrives, the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and submits the text to the voice thread.
-5. The Mistral agent runs with the computer-use/shell tools; its reply streams as normal `thread.*` events and `voice.result`. New utterances spoken meanwhile are queued on the same thread.
+4. Live partial captions come from `transcription.text.delta`. When you stop speaking (`turn.end`), the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and submits the text to the voice thread.
+5. The final transcript is sent to **Mistral Large 4**, which can act with the **Omarchy CLI** (`omarchy` tool: system commands) and the **computer-use** tools (`computer_*`), plus `shell`/workspace files. Its reply streams as normal `thread.*` events and `voice.result`. New utterances spoken meanwhile are queued on the same thread.
 
 ### Voice state
 
@@ -387,7 +389,7 @@ Detail adds `soul`, `mcp`, `repoDir`, `workspace`, `skills[]`, `memoryFiles` (co
 - `model`: Mistral model id (default `mistral-large-4`, or `OPEN_SKYDIVE_MISTRAL_MODEL`); legacy `provider/model` strings are normalised to the bare model id. Empty = default model.
 - `harnessConfig.maxSteps`: override `OPEN_SKYDIVE_AGENT_MAX_STEPS` for this agent.
 - `settings.autoApprove` (default `true`): auto-allow permission requests. Set `false` to answer them from the UI.
-- `settings.confirmShell` (default `false`): ask permission before each `shell` command. `settings.confirmComputer` (default `false`): ask before each `computer_*` action.
+- `settings.confirmShell` (default `false`): ask permission before each `shell` command. `settings.confirmSystem` (default `false`): ask before each `omarchy` command (`confirmShell` also gates it). `settings.confirmComputer` (default `false`): ask before each `computer_*` action.
 
 ### Workspace files & versions
 

@@ -12,6 +12,26 @@ import type { ToolResult } from './tools.ts';
 import { HarnessError, HarnessInterrupted } from './types.ts';
 import type { HarnessAdapter, HarnessModel, HarnessProbe, InterruptInfo, PermissionReplyInfo, RunContext } from './types.ts';
 
+const OMARCHY_GUIDE = `## System control with Omarchy (preferred for OS-level actions)
+
+This is an **Omarchy** Linux machine (Arch + Hyprland + Quickshell). For system-level actions, prefer the \`omarchy\` tool (the omarchy CLI) over clicking through settings, and use \`computer_*\` for app windows and web UI. Use \`shell\` for everything else.
+
+High-value commands (arguments only; the tool adds \`omarchy\`):
+- **Volume / audio**: \`audio output volume raise\` | \`lower\` | \`+10\` | \`-10\` | \`mute-toggle\`; \`audio output switch\`; \`audio input mute\`.
+- **Brightness**: \`brightness display 70%\` | \`brightness display +10%\` | \`brightness display off|on\`; \`brightness keyboard up\`.
+- **Network / Bluetooth**: \`network wifi status\` | \`network wifi on|off|toggle|list\`; \`network status\`; \`bluetooth power on|off|toggle\`; \`bluetooth status\`; \`bluetooth device connect <MAC>\`.
+- **Theme / wallpaper / fonts**: \`theme list\`, \`theme current\`, \`theme set <name>\`, \`theme bg set <path>\`, \`theme bg next\`, \`font set <name>\`, \`icons set <name>\`.
+- **Screenshots / OCR / recording**: \`capture screenshot smart|region|windows|fullscreen [copy|save]\`, \`capture text\`, \`capture screenrecording\`.
+- **Windows / monitors**: \`hyprland focus app <app>\`; \`hyprland monitor resolution|scaling|rotate ...\`; \`toggle fullscreen desktop\`.
+- **Notifications / reminders**: \`notification send "Title" "Body"\`, \`reminder 10 "message"\`.
+- **Power / session**: \`system lock\`, \`system stats\`, \`toggle idle stay-awake\`, \`powerprofiles set ...\`, \`toggle nightlight\`. \`system logout|reboot|shutdown\` only after the user explicitly asks (confirm first).
+- **Apps / packages / launchers**: \`launch browser [url]\`, \`launch editor <path>\`, \`launch or focus <window-pattern> <command>\`, \`pkg add <packages>\`, \`pkg aur add <packages>\`, \`install browser firefox\`, \`webapp install ...\`.
+- **Shell / bar / dock / menu**: \`bar use <id>\`, \`dock position left\`, \`toggle bar\`, \`menu ...\`, \`osd ...\`.
+
+Run \`omarchy commands\` (or \`commands --json\`) for the full catalog of 480 commands and \`<group> --help\` for exact syntax. Detailed guides are installed at \`~/.agents/skills/omarchy/\` (\`SKILL.md\`, \`system.md\`, \`capture.md\`, \`theming.md\`, \`hyprland.md\`, \`apps.md\`, \`shell.md\`, \`hooks.md\`) — read them with \`shell\` when needed. Never edit \`/usr/share/omarchy/\`; user config lives in \`~/.config/\`.
+
+Safety: confirm before destructive or irreversible actions (shutdown/reboot/logout, package removal, reinstall/factory reset, snapshot restore, security settings, sudo). Do not read or reveal secrets (Wi-Fi passwords) unless explicitly requested.`;
+
 const COMPUTER_USE_GUIDE = `## Operating as a computer-use agent
 
 You control the user's computer through tools. Your default mode is **computer-use**: observe the screen, then act with the mouse and keyboard, and verify what happened. Use \`shell\` when a command, script or file operation is clearly more reliable, and read/write files in your workspace for notes and memory.
@@ -213,6 +233,7 @@ export class MistralAdapter implements HarnessAdapter {
 
   private needsConfirmation(name: string, settings: Record<string, any>): boolean {
     if (name === 'shell') return settings.confirmShell === true;
+    if (name === 'omarchy') return settings.confirmSystem === true || settings.confirmShell === true;
     if (name.startsWith('computer_')) return settings.confirmComputer === true;
     return false;
   }
@@ -271,10 +292,12 @@ export class MistralAdapter implements HarnessAdapter {
       '',
       COMPUTER_USE_GUIDE,
       '',
+      OMARCHY_GUIDE,
+      '',
       '## Environment',
       `- Workspace: ${ctx.workspace}`,
       `- Current date and time: ${nowStr}`,
-      '- Tools: computer_* (screen, mouse, keyboard, apps), shell (bash), read_file/write_file (workspace).',
+      '- Tools: omarchy (Omarchy system commands), computer_* (screen, mouse, keyboard, apps), shell (bash), read_file/write_file (workspace).',
       '- The user may be speaking through live voice transcription: messages can be short, spoken commands. Act on them directly.',
     ].join('\n');
   }
@@ -567,7 +590,9 @@ export class MistralAdapter implements HarnessAdapter {
               const summary =
                 tc.name === 'shell'
                   ? `Run shell command: ${String(args.command || '').slice(0, 300)}`
-                  : `Computer action: ${tc.name} ${JSON.stringify(args).slice(0, 240)}`;
+                  : tc.name === 'omarchy'
+                    ? `Run Omarchy command: omarchy ${String(args.args || '').slice(0, 280)}`
+                    : `Computer action: ${tc.name} ${JSON.stringify(args).slice(0, 240)}`;
               const decision = await this.askPermission(ctx, tc.name, [String(args.command || JSON.stringify(args)).slice(0, 300)], summary);
               if (decision !== 'allow') {
                 result = { text: 'DENIED: the user refused this action. Do not retry it; explain or propose an alternative.', isError: true };
