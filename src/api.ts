@@ -80,6 +80,7 @@ import { attachGlobalSse, attachThreadSse, publishGlobal, subscribeThread } from
 import { getProbe, listHarnessStatuses, mistral, HARNESS_NAMES } from './harness/index.ts';
 import { AGENT_TOOLS } from './harness/tools.ts';
 import { computer } from './computer.ts';
+import { clearAnnotations, drawAnnotations, listAnnotations } from './annotations.ts';
 import { voice } from './voice.ts';
 import { startStreamingTranscription, transcribeAudio, transcriptionStatus } from './audio.ts';
 import type { TranscriptionInput } from './audio.ts';
@@ -343,6 +344,39 @@ add(
 
 add('GET', '/v1/computer/status', async () => computer.status(), {
   summary: 'Computer-use driver status (cua-driver, Wayland/Hyprland, windows)',
+  tag: 'computer',
+});
+
+add(
+  'GET',
+  '/v1/annotations',
+  async () => {
+    const data = listAnnotations();
+    return { data, count: data.length };
+  },
+  { summary: 'Current screen annotations (arrows/text drawn by the agent overlay)', tag: 'computer' },
+);
+
+add(
+  'POST',
+  '/v1/annotations',
+  async (ctx) => {
+    const b = ctx.body || {};
+    const shapes = Array.isArray(b.shapes) ? b.shapes : [b];
+    const created = drawAnnotations(shapes);
+    ctx.status = 201;
+    return { data: created, annotations: listAnnotations() };
+  },
+  { summary: 'Draw one or more screen annotations ({ shapes: [arrow|text] } or a single shape)', tag: 'computer' },
+);
+
+add('DELETE', '/v1/annotations', async () => ({ cleared: clearAnnotations(), annotations: listAnnotations() }), {
+  summary: 'Erase all screen annotations',
+  tag: 'computer',
+});
+
+add('DELETE', '/v1/annotations/:id', async (ctx) => ({ cleared: clearAnnotations(ctx.params.id), annotations: listAnnotations() }), {
+  summary: 'Erase one screen annotation by id',
   tag: 'computer',
 });
 

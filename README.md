@@ -12,10 +12,10 @@ Skydive turns words into actions: you speak or type what you want, and an agent 
 |---|---|
 | **Backend core (`src/`)** | Agents, threads, runs, streaming events, memory, skills, routines, secrets vault, metrics, and a full REST + SSE + OpenAPI HTTP API. |
 | **Mistral agent harness (`src/harness/mistral.ts`)** | Native agent loop on the Mistral API: **Mistral Large 4** (`mistral-large-4`) with streaming text + reasoning, vision (screenshots sent back as tool results), function calling, and a deterministic `mock` harness for tests/benchmarks/UI dev. No OpenCode, Hermes or OpenClaw dependency. |
-| **Computer use (`src/computer.ts`, `src/harness/tools.ts`)** | Observes the screen (`computer_snapshot` → image + active window + window list) and acts with mouse/keyboard (`computer_click`, `computer_type`, `computer_key`, `computer_scroll`, `computer_drag`, `computer_focus_window`, `computer_launch_app`, `computer_wait`), plus the **`omarchy` CLI** (`omarchy` tool: volume, brightness, Wi-Fi, Bluetooth, theme, wallpaper, screenshots/OCR, notifications, windows, power, packages…), `shell`, `read_file`, `write_file`. Primary driver is cua-driver with its native Wayland backend; native Hyprland (`hyprctl`), `grim` and `wtype` fallbacks keep screenshots, focus and keyboard working without it. |
+| **Computer use (`src/computer.ts`, `src/harness/tools.ts`, `src/annotations.ts`)** | Observes the screen (`computer_snapshot` → image + active window + window list) and acts with mouse/keyboard (`computer_click`, `computer_type`, `computer_key`, `computer_scroll`, `computer_drag`, `computer_focus_window`, `computer_launch_app`, `computer_wait`), plus **on-screen annotations** (`computer_annotate` → arrows/text on a click-through overlay, then clear), the **`omarchy` CLI** (`omarchy` tool: volume, brightness, Wi-Fi, Bluetooth, theme, wallpaper, screenshots/OCR, notifications, windows, power, packages…), `shell`, `read_file`, `write_file`. Primary driver is cua-driver with its native Wayland backend; native Hyprland (`hyprctl`), `grim` and `wtype` fallbacks keep screenshots, focus and keyboard working without it. |
 | **Live voice loop (`src/voice.ts`, `src/ws.ts`)** | As soon as the backend starts it listens to the microphone, streams PCM to **Mistral Voxtral Realtime** (`voxtral-mini-transcribe-realtime-3`, turn detection), shows live transcript deltas, and automatically sends each finished utterance to the Mistral agent, which executes the requested actions. REST control: `/v1/voice/*`; live events on `/v1/events`. |
 | **HTTP API (`src/api.ts`, `src/server.ts`)** | Node HTTP server (`npm start`) exposing `/v1/*`, NDJSON streaming, SSE event streams, `/health`, `/openapi.json`. |
-| **Tests (`test/`)** | 55 end-to-end/unit tests (isolated server) + live Mistral/transcription/voice tests that skip cleanly when no key is configured. |
+| **Tests (`test/`)** | 60 end-to-end/unit tests (isolated server) + live Mistral/transcription/voice tests that skip cleanly when no key is configured. |
 | **Computer-use research (`docs/computer-use-python.md`)** | Survey of the 2026 computer-use ecosystem, model APIs, security, and the universal architecture implemented by the computer-use tools. |
 | **Visual identity & HUD** | `open-skydive-logo.svg` / `open-skydive-logo.png` and the Omarchy Shell "Listening" pill + dashboard (`hud/`). |
 
@@ -26,7 +26,8 @@ OpenAI's Skydive is built around a fast, always-on computer-use loop with voice,
 - **Talk, and it acts** — the backend starts listening at launch: microphone → Mistral Voxtral Realtime → final transcript when you stop speaking → Mistral Large 4 → **Omarchy CLI commands + computer-use tools**. Live captions stream while you speak (the HUD pill shows your words instead of "Listening"), then the agent answers in 1–2 spoken-style sentences after doing the work.
 - **Computer-use first** — the agent sees the actual screen (screenshots + window list) and drives the real mouse and keyboard on your desktop (Hyprland/Wayland today via cua-driver, with cross-platform cua-driver coverage elsewhere). `shell` and workspace files are available when a command is more reliable.
 - **Watch it work** — every run streams text, reasoning, tool calls, tool results, permission prompts and usage over NDJSON and SSE (`/v1/threads/:id/events` with replay/`Last-Event-ID`).
-- **Stay in control** — stop/interrupt a run at any time (`/v1/threads/:id/interrupt`), pause/resume listening, answer permission prompts yourself (`confirmShell` / `confirmSystem` / `confirmComputer`) or let it run hands-free, and keep the Mistral key in an encrypted local vault.
+- **Stay in control** — stop/interrupt a run at any time (`/v1/threads/:id/interrupt`), a new voice utterance immediately preempts the task in progress, pause/resume listening, answer permission prompts yourself (`confirmShell` / `confirmSystem` / `confirmComputer`) or let it run hands-free, and keep the Mistral key in an encrypted local vault.
+- **Show, don't just tell** — the agent can draw arrows and write text labels on the screen with `computer_annotate` (multi-monitor, click-through overlay) and erase them when done.
 - **Agents with a persistent self** — each agent owns a git-versioned workspace (`soul.md`, `.memory/`, `skills/`, `tools/`, generated `AGENTS.md`) with full history and restore. Voice conversations reuse one `voice` thread so the agent remembers context across commands.
 - **Runs unattended** — cron, interval, and one-shot routines with timezone support, boot recovery, and per-firing tracking.
 - **Local-first and private** — single SQLite database (`node:sqlite`), data under `~/.open-skydive/`, zero runtime dependencies, no telemetry.
@@ -57,6 +58,7 @@ src/
   util.ts            IDs, errors, slugs, FTS queries, path safety, buffers
   voice.ts           Live voice loop (mic capture + Mistral Realtime transcriber + dispatch)
   ws.ts              Zero-dependency RFC 6455 WebSocket client (custom headers)
+  annotations.ts     Screen annotations (arrows/text) state + SSE updates
   harness/
     index.ts         Harness registry, probing, lifecycle
     types.ts         HarnessAdapter / RunContext contracts
@@ -171,7 +173,7 @@ Environment variables are read in `src/config.ts`. The canonical prefix is `OPEN
 | `OPEN_SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL |
 | `OPEN_SKYDIVE_MISTRAL_MODEL` | `mistral-large-4` | Agent model (Mistral Large 4) |
 | `OPEN_SKYDIVE_REASONING_EFFORT` | `low` | `low` / `medium` / `high` (Mistral Large 4) |
-| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `16` | Max model↔tool iterations per run |
+| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `32` | Max model↔tool iterations per run |
 | `OPEN_SKYDIVE_AGENT_MAX_HISTORY` | `16` | Max previous messages sent as conversation history |
 | `OPEN_SKYDIVE_AGENT_TIMEOUT_MS` | `180000` | Per-request Mistral API timeout |
 | `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | File transcription model |
@@ -222,7 +224,7 @@ Every mutation is committed to the agent repository (`Open-Skydive <agent@open-s
 - Model **`mistral-large-4`** (1M context, vision, reasoning, function calling) with `reasoning_effort` configurable (default `low` for snappy computer-use).
 - System prompt = `AGENTS.md` + computer-use operating guide; previous turns are replayed from SQLite (last 16 messages) for continuity; voice commands share one persistent `voice` thread.
 - Streaming SSE: `delta.content` chunks (text and `thinking` blocks) are mapped to `reasoning.*` / `text.*` events; `tool_calls` are executed locally in order and returned as `role: "tool"` messages. Tool results may carry images (`image_url` content chunks) so the model sees screenshots.
-- Tools executed in-process (`src/harness/tools.ts`): `computer_snapshot`, `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, `computer_drag`, `computer_list_windows`, `computer_focus_window`, `computer_launch_app`, `computer_wait`, **`omarchy`** (Omarchy CLI: system/volume/brightness/network/theme/capture/power…), `shell`, `read_file`, `write_file`.
+- Tools executed in-process (`src/harness/tools.ts`): `computer_snapshot`, `computer_click`, `computer_type`, `computer_key`, `computer_scroll`, `computer_drag`, `computer_list_windows`, `computer_focus_window`, `computer_launch_app`, `computer_wait`, **`computer_annotate`** (draw arrows/text on the screen overlay and clear them), **`omarchy`** (Omarchy CLI: system/volume/brightness/network/theme/capture/power…), `shell`, `read_file`, `write_file`.
 - The system prompt includes a curated Omarchy command guide (and points at the installed `~/.agents/skills/omarchy/` guides). The agent runs `omarchy commands` for the full 480-command catalog and prefers `omarchy`/`shell` for OS-level actions, `computer_*` for app/web UI.
 - Optional confirmations: `agent.settings.confirmShell: true` asks approval before each `shell` call; `confirmSystem: true` asks before each `omarchy` command; `confirmComputer: true` asks before every computer action. Requests flow through the standard `permission.requested` / `POST /v1/threads/:id/permissions/:requestId` mechanism (auto-approved when `settings.autoApprove` is true, the default).
 - `mock` remains available for deterministic tests, benchmarks and UI development without API calls.
@@ -231,10 +233,11 @@ Every mutation is committed to the agent repository (`Open-Skydive <agent@open-s
 
 `src/computer.ts` turns the report's architecture into a working driver:
 
-- **Observation** — `computer_snapshot` returns the screen image (logical pixel space, e.g. 1280×832 on a 2× display), the active window, and all open windows with titles, apps, pids, bounds and ids. It also returns a `computer_list_windows` text view without an image.
+- **Observation** — `computer_snapshot` returns the screen image (logical pixel space across the whole multi-monitor desktop, e.g. 3200×1080 for a 2× laptop panel next to a 1080p monitor), the active window, and all open windows with titles, apps, pids, bounds and ids. It also returns a `computer_list_windows` text view without an image.
 - **Primary backend: cua-driver** — started on demand (`cua-driver serve` with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`); desktop actions use `delivery_mode: "foreground"` (global input). If an existing daemon was started without native Wayland (no windows visible), the driver restarts it once with the flag. The agent cursor uses the bundled black `com.open-skydive.cursor.black` theme (`assets/cursor-themes/`) with the colored halo off; the theme is re-applied before cursor actions because cua-driver scopes it per session.
 - **Native fallbacks** — `hyprctl` for window discovery/focus (Hyprland Lua dispatchers), `grim` for Wayland screenshots, `wtype` for keyboard text/keys. `computer_launch_app` spawns commands directly with exact args (falling back to cua/gtk-launch for desktop entries).
-- **Coordinates** are logical screen pixels from the last snapshot; out-of-screen points are rejected with an explicit error. Screen content is treated as untrusted data by the system prompt (no prompt-injection authorization).
+- **Coordinates** are logical screen pixels from the last snapshot (the snapshot spans all monitors laid out together); out-of-screen points are rejected with an explicit error. Screen content is treated as untrusted data by the system prompt (no prompt-injection authorization).
+- **Screen annotations** — `computer_annotate` draws arrows and text labels on a transparent click-through Quickshell overlay (`skydive-annotations`, one full-screen layer per monitor) and `action: "clear"` erases them (also exposed as `GET/POST/DELETE /v1/annotations` + `annotations.updated` SSE events). The HUD converts snapshot coordinates to each monitor's local logical coordinates, including negative/stacked multi-monitor layouts.
 
 ### Live voice loop
 
@@ -243,8 +246,8 @@ Every mutation is committed to the agent repository (`Open-Skydive <agent@open-s
 1. On boot (unless `OPEN_SKYDIVE_VOICE_AUTOSTART=0`), `voice.autostart()` ensures the default agent (`@skydive`, harness `mistral`, model `mistral-large-4`) and its `voice` thread exist, checks the Mistral key, and connects a WebSocket to `wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=voxtral-mini-transcribe-realtime-3`. It sends `session.update` with `audio_format: pcm_s16le @ 16 kHz`, `target_streaming_delay_ms: 480`, optional language/context bias, and `turn_detection: {}`.
 2. Microphone audio is captured with `parec` (PulseAudio/PipeWire) or `arecord` (ALSA), chunked into 100 ms frames and streamed as `input_audio.append`.
 3. `transcription.text.delta` events update the live partial transcript (`voice.transcript.delta` SSE events). On `turn.end` the service waits `VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and dispatches the utterance with `submitUserMessage()` to the voice thread.
-4. When you stop speaking (Mistral `turn.end`, plus a short flush for trailing words), the final transcript is submitted to **Mistral Large 4**. The agent can act with the **Omarchy CLI** (`omarchy` tool) and **computer-use** tools, then its reply streams as normal `thread.*` events. `voice.state` moves `listening → thinking → listening`, and `voice.result` carries the final reply. Multiple utterances queue in the thread.
-5. `POST /v1/voice/pause` releases mic + WebSocket and interrupts the active voice run plus cancels queued utterances (state `paused`), `resume` reconnects, `stop` goes `idle`; failures (missing key, mic error, socket drop) are reported as `voice.state: "error"` / `voice.error` and retried with backoff. `POST /v1/voice/say {text}` injects a transcript without a microphone (tests, typed commands, UI text box).
+4. When you stop speaking (Mistral `turn.end`, plus a short flush for trailing words), the final transcript is submitted to **Mistral Large 4**. The agent can act with the **Omarchy CLI** (`omarchy` tool) and **computer-use** tools, then its reply streams as normal `thread.*` events. `voice.state` moves `listening → thinking → listening`, and `voice.result` carries the final reply. The voice loop is latest-command-wins: a new utterance interrupts the active voice run and cancels queued ones before submitting the new command (running shell/wait tools are aborted promptly); typed chat messages still queue normally.
+5. `POST /v1/voice/pause` releases mic + WebSocket and interrupts the active voice run plus cancels queued utterances (state `paused`), `resume` reconnects, `stop` goes `idle`; failures (missing key, mic error, socket drop) are reported as `voice.state: "error"` / `voice.error` and retried with backoff. `POST /v1/voice/say {text}` injects a transcript without a microphone (tests, typed commands, UI text box) and follows the same preemption rule.
 
 ### Conversations, runs, and streaming
 
@@ -293,7 +296,7 @@ Optimizations: zero dependencies and no build step (native TypeScript, ~150 ms c
 
 `open-skydive-logo.svg` is the 600 × 600 vector source (icy-blue cloud with 6 lobes plus a dark play triangle); `open-skydive-logo.png` is its 1024 × 1024 transparent export.
 
-The HUD is an Omarchy Shell plugin (`skydive.logo`), also available in [`hud/`](hud/README.md) with an installer, `Service.qml`, manifest and docs.
+The HUD is an Omarchy Shell plugin (`skydive.logo`), also available in [`hud/`](hud/README.md) with an installer, `Service.qml`, manifest and docs. It renders exactly once (on the primary/first screen, override with `OPEN_SKYDIVE_HUD_SCREEN=DP-1`) and adds a click-through full-screen overlay per monitor for the agent's arrows and text annotations.
 
 - `~/.config/omarchy/plugins/skydive.logo/Service.qml`
 - `~/.config/omarchy/plugins/skydive.logo/manifest.json`

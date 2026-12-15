@@ -295,6 +295,7 @@ class VoiceService {
   private pendingRuns = 0;
   private activeRunId: string | null = null;
   private controlEpoch = 0;
+  private dispatchChain: Promise<void> = Promise.resolve();
   private startedAt: number | null = null;
   private sessionModel = '';
   private connecting = false;
@@ -527,7 +528,7 @@ class VoiceService {
           // Enter "thinking" before submitting so status polls cannot flash "listening" (and clear
           // the transcript in the HUD) while the utterance is being queued.
           if (this.wanted && !this.paused) this.setState('thinking');
-          void this.dispatch(text);
+          void this.enqueueDispatch(text);
         },
         onError: (err) => {
           this.error = err;
@@ -642,6 +643,12 @@ class VoiceService {
     return this.start(opts);
   }
 
+  private enqueueDispatch(text: string, opts: { allowWhenIdle?: boolean } = {}): Promise<void> {
+    const prev = this.dispatchChain.catch(() => {});
+    this.dispatchChain = prev.then(() => this.dispatch(text, opts));
+    return this.dispatchChain;
+  }
+
   private async dispatch(text: string, opts: { allowWhenIdle?: boolean } = {}): Promise<void> {
     if (this.paused) return;
     if (!opts.allowWhenIdle && !this.wanted) return;
@@ -650,7 +657,21 @@ class VoiceService {
       await this.ensureTarget();
       if (this.paused || this.controlEpoch !== epoch || (!opts.allowWhenIdle && !this.wanted)) return;
       const threadId = this.threadId;
+      // Count the new command before preempting so the old run's completion hook cannot flip the
+      // loop back to "listening" during the handoff.
       this.pendingRuns++;
+      // Voice is latest-command-wins: a new utterance preempts the task in progress instead of
+      // making the user wait behind it. Chat messages still queue normally.
+      try {
+        cancelQueuedRuns(threadId, 'Superseded by a new voice command');
+      } catch {}
+      try {
+        if (getActiveRunForThread(threadId)) await interruptThread(threadId);
+      } catch {}
+      if (this.paused || this.controlEpoch !== epoch) {
+        this.pendingRuns = Math.max(0, this.pendingRuns - 1);
+        return;
+      }
       const result = await submitUserMessage(threadId, {
         text,
         source: 'voice',
@@ -705,7 +726,7 @@ class VoiceService {
     await this.ensureTarget();
     this.lastFinal = { text: clean, ts: now(), threadId: this.threadId };
     publishGlobal('voice.transcript.final', { text: clean, threadId: this.threadId, agentId: this.agentId, ts: now(), manual: true });
-    await this.dispatch(clean, { allowWhenIdle: true });
+    await this.enqueueDispatch(clean, { allowWhenIdle: true });
     return this.status();
   }
 

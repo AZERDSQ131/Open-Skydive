@@ -51,7 +51,8 @@ At boot the backend ensures the default agent **`@skydive`** (harness `mistral`,
   - `turn_detection: {}` (server-side end-of-turn detection).
 - Partial captions are raw `transcription.text.delta` events; the backend re-emits them globally as `voice.transcript.delta` with the full current turn in `data.text` (and in `GET /v1/voice/status.partial`). The HUD pill displays this text instead of "Listening".
 - Turn lifecycle from Mistral: `turn.start` → (`turn.eager_end` → `turn.resume`)* → `turn.end`. On `turn.end` the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (default **800 ms**) for trailing words (or finalizes immediately if the next `turn.start` arrives), then emits `voice.transcript.final` and dispatches the utterance.
-- While the agent works, the state is `thinking`; the HUD keeps the final spoken phrase visible (instead of replacing it with `En cours…`) until the queue drains and the state returns to `listening`, then shows `Listening` again. New utterances continue to be transcribed and are queued on the same voice thread.
+- While the agent works, the state is `thinking`; the HUD keeps the final spoken phrase visible (instead of replacing it with `En cours…`) until the state returns to `listening`, then shows `Listening` again.
+- **Latest command wins.** A new utterance spoken while the agent is working interrupts the active run and cancels queued ones before submitting the new command; running shell/omarchy/wait tools are aborted promptly so the old task does not keep operating the computer. (Typed chat messages still queue normally.)
 
 ### Voice states
 
@@ -79,7 +80,7 @@ Live events (`GET /v1/events?types=voice`): `voice.state`, `voice.transcript.del
 
 ## 3. When you stop speaking: Mistral Large 4 acts
 
-The final transcript is submitted as a user message to the voice thread. The Mistral harness then runs an agent loop (up to `OPEN_SKYDIVE_AGENT_MAX_STEPS`, default 16):
+The final transcript is submitted as a user message to the voice thread. The Mistral harness then runs an agent loop (up to `OPEN_SKYDIVE_AGENT_MAX_STEPS`, default 32):
 
 1. **System prompt** = the agent's `AGENTS.md` (persona, memory index, skills index) + the computer-use guide + the Omarchy command guide + environment (workspace, date/time, tool list, "messages can be short spoken commands").
 2. **History** = the last `OPEN_SKYDIVE_AGENT_MAX_HISTORY` messages of the voice thread (text only, compact), so "open it", "click the second one", "do the same for the other file" work across utterances.
@@ -95,6 +96,7 @@ The final transcript is submitted as a user message to the voice thread. The Mis
 | `computer_snapshot` | Screen image + active window + all windows (bounds/pids/ids) in logical pixels. |
 | `computer_click` / `computer_type` / `computer_key` / `computer_scroll` / `computer_drag` | Real mouse and keyboard input at snapshot coordinates. |
 | `computer_list_windows` / `computer_focus_window` / `computer_launch_app` / `computer_wait` | Window discovery, focus, app launching, settling waits. |
+| `computer_annotate` | Draw arrows and write short text labels on a click-through overlay (multi-monitor snapshot coordinates), or `action: "clear"` to erase them. |
 | `shell` | Bash command in the workspace (scripts, package managers, files, network). |
 | `read_file` / `write_file` | Workspace files (memory `.memory/`, `soul.md`, skills, notes). |
 
@@ -132,7 +134,8 @@ Deeper instructions are installed with the Omarchy skill at `~/.agents/skills/om
 
 The implementation follows the universal architecture from [`computer-use-python.md`](computer-use-python.md): a small stable contract (observe/act/verify), a per-platform driver, accessibility/tree first when available, pixels as fallback, and explicit postcondition verification.
 
-- **Observation** — `computer_snapshot` captures the desktop via cua-driver's native Wayland backend (`get_desktop_state`) and returns a PNG + active window + all windows. The result states the logical screen size and the coordinate space; every `computer_*` tool uses those pixels. Images are sent to Mistral Large 4 as `image_url` content inside the tool result, so the model actually sees the screen.
+- **Observation** — `computer_snapshot` captures the desktop via cua-driver's native Wayland backend (`get_desktop_state`) and returns a PNG + active window + all windows. The snapshot spans the whole multi-monitor desktop (logical pixels normalised to the desktop bounding box, e.g. 3200×1080 for side-by-side screens); the result states the logical screen size and the coordinate space, and every `computer_*` tool uses those pixels. Images are sent to Mistral Large 4 as `image_url` content inside the tool result, so the model actually sees the screen.
+- **Annotations** — `computer_annotate` draws arrows and text labels on a transparent click-through Quickshell overlay (`skydive-annotations`) on every monitor; `action: "clear"` erases all marks (or one `id`), and optional `ttl_ms` auto-erases temporary marks. Coordinates are snapshot coordinates; the HUD converts them to each screen's local logical coordinates using the desktop bounding-box origin, so stacked/negative multi-monitor layouts work. The overlay does not capture mouse or keyboard input, and annotations are also available through `GET/POST/DELETE /v1/annotations` and `annotations.updated` SSE events.
 - **Action** — desktop-scope cua-driver actions use `delivery_mode: "foreground"` (global input). On Hyprland this is the working route: session start with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`, window discovery via the compositor, clicks/keys/text via the driver. `computer_launch_app` spawns commands directly with exact arguments.
 - **Fallbacks** — `hyprctl` (windows, focus, monitor geometry), `grim -s <1/scale>` (screenshots in logical pixels), `wtype` (keyboard text/keys) keep observation/focus/keyboard usable without cua-driver; mouse clicks require cua-driver.
 - **Verification** — the prompt tells the model to snapshot before acting and to verify at checkpoints; a tool success is not treated as task success. Out-of-screen coordinates are rejected with an explicit error and the screen size.
@@ -154,7 +157,7 @@ The implementation follows the universal architecture from [`computer-use-python
 | `OPEN_SKYDIVE_MISTRAL_API_KEY` / `MISTRAL_API_KEY` | _(empty)_ | Mistral API key (harness, voice, transcription). |
 | `OPEN_SKYDIVE_MISTRAL_MODEL` | `mistral-large-4` | Agent model. |
 | `OPEN_SKYDIVE_REASONING_EFFORT` | `low` | `low` / `medium` / `high` for Mistral Large 4. |
-| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `16` | Model↔tool iterations per utterance/run. |
+| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `32` | Model↔tool iterations per utterance/run. |
 | `OPEN_SKYDIVE_AGENT_MAX_HISTORY` | `16` | Previous voice-thread messages replayed. |
 | `OPEN_SKYDIVE_AGENT_TIMEOUT_MS` | `180000` | Per-request Mistral timeout. |
 | `OPEN_SKYDIVE_VOICE_AUTOSTART` | `1` | Listen when the backend starts. |
@@ -171,6 +174,7 @@ The implementation follows the universal architecture from [`computer-use-python
 | `OPEN_SKYDIVE_CUA_WAYLAND` | `1` | Use the native Wayland backend on Hyprland. |
 | `OPEN_SKYDIVE_REALTIME_MODEL` | `voxtral-mini-transcribe-realtime-3` | Live transcription model. |
 | `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | Uploaded-audio transcription model. |
+| `OPEN_SKYDIVE_HUD_SCREEN` | _(first screen)_ | HUD plugin: output name for the single floating pill/logo (e.g. `eDP-1`, `DP-1`). It is never duplicated across monitors. |
 
 ## 8. Troubleshooting
 
@@ -178,20 +182,22 @@ The implementation follows the universal architecture from [`computer-use-python
 - **Transcripts cut off / words missing** — increase `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (e.g. 1000–1200) or `OPEN_SKYDIVE_VOICE_DELAY_MS` (e.g. 700); set `OPEN_SKYDIVE_VOICE_LANGUAGE=fr` and `VOICE_CONTEXT_BIAS` for names.
 - **Agent answers but never acts** — check the thread events for `tool.started`; the model may be choosing to answer instead of act. Make the request imperative ("lance…", "ouvre…", "exécute…") or enable confirmations off. The full tool list is `GET /v1/tools`.
 - **Clicks do nothing** — `GET /v1/computer/status`: cua-driver must be installed/ready and the daemon started with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on Hyprland. Else run `npm run doctor`.
+- **HUD duplicated or on the wrong screen** — the plugin shows one pill/logo on the first screen (`Quickshell.screens[0]`); set `OPEN_SKYDIVE_HUD_SCREEN=eDP-1` (or `DP-1`) in the shell environment and run `omarchy restart shell`. Use `omarchy-shell skydive.logo status` to check `hudScreen`, `screens`, `screenLayout` and `annotationCount`.
+- **Annotations not visible / misplaced** — the HUD must be installed and restarted (`./hud/install.sh && omarchy restart shell`); it subscribes to `/v1/events?types=voice,annotations` and loads `/v1/annotations`. Annotations use `computer_snapshot` coordinates and are mapped using the desktop bounding-box origin (works with negative/stacked monitor layouts). Clear with `computer_annotate {action:"clear"}` or `DELETE /v1/annotations`.
 - **Pill shows `Micro indisponible`** — backend voice error; the HUD recovers automatically when the backend does.
 - **Backend/HUD mismatch** — restart the backend (`npm start`) and the shell (`omarchy restart shell`); the HUD reconnects its SSE stream after ~1.5 s.
 
 ## 9. Tests and benchmarks
 
 ```bash
-npm test                              # 55 unit + live tests (live parts skip without a key)
+npm test                              # 60 unit + live tests (live parts skip without a key)
 OPEN_SKYDIVE_TEST_MISTRAL_KEY=... npm test
 node bench/bench.mjs                  # local benchmarks (mock harness)
 node bench/bench.mjs --mistral        # live Mistral Large 4 turns
 npm run doctor
 ```
 
-The suite covers: REST/agents/repo/memory/skills/routines, NDJSON/SSE/replay, queueing/interrupts/permissions, subagents, voice loop + realtime WebSocket, transcription (multipart/raw/JSON/SSE), live Mistral Large 4 turns, the `omarchy` tool, and computer-use snapshots.
+The suite covers: REST/agents/repo/memory/skills/routines, NDJSON/SSE/replay, queueing/interrupts/permissions, subagents, voice loop + realtime WebSocket + new-command preemption/pause, transcription (multipart/raw/JSON/SSE), live Mistral Large 4 turns, the `omarchy` tool, screen annotations API/SSE/tool, shell cancellation and computer-use snapshots.
 
 Measured on the development machine (Node 26, arm64): local REST reads 0.1–0.9 ms p50; memory FTS 0.18 ms p50; mock streaming ~470 runs/s; live Mistral turns ~0.8–1.8 s; live computer-use focus→type→verify ~8.8 s; live voice final dispatch 800 ms after `turn.end`, one-word Mistral reply ~0.9 s.
 

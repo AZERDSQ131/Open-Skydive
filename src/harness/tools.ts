@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { computer } from '../computer.ts';
+import { clearAnnotations, drawAnnotations, listAnnotations } from '../annotations.ts';
 import { errorMessage, safeJoin, truncate } from '../util.ts';
 
 export interface ToolResult {
@@ -17,6 +18,7 @@ export interface ToolContext {
   agentId: string;
   env: Record<string, string>;
   sessionId?: string;
+  signal?: AbortSignal;
 }
 
 type JsonSchema = Record<string, any>;
@@ -151,6 +153,44 @@ export const AGENT_TOOLS: Array<Record<string, any>> = [
     },
   ),
   fn(
+    'computer_annotate',
+    'Draw arrows and write text on top of the user\'s screen (a transparent click-through overlay visible on every monitor), or erase them. Coordinates are global logical desktop pixels, the same space as computer_snapshot (origin top-left across the whole multi-monitor desktop). Use action "draw" with a shapes array (1-20 items) to draw one or more marks in a single call: {"kind":"arrow","from_x":x1,"from_y":y1,"to_x":x2,"to_y":y2} or {"kind":"text","x":x,"y":y,"text":"label"} (optional "color":"#rrggbb" default #ff5a36, "width" for arrows, "size" for text, "ttl_ms" for temporary marks). Use action "clear" to erase all annotations (or only id if provided) when done or when the user asks. Annotations persist until cleared, so always erase them when they are no longer needed.',
+    {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['draw', 'clear'], description: '"draw" adds shapes; "clear" erases annotations.' },
+        shapes: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          description: 'Shapes to draw when action="draw".',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['arrow', 'text'] },
+              from_x: { type: 'number', description: 'Arrow start X (global logical pixels).' },
+              from_y: { type: 'number', description: 'Arrow start Y (global logical pixels).' },
+              to_x: { type: 'number', description: 'Arrow tip X (global logical pixels).' },
+              to_y: { type: 'number', description: 'Arrow tip Y (global logical pixels).' },
+              x: { type: 'number', description: 'Text anchor X, top-left (global logical pixels).' },
+              y: { type: 'number', description: 'Text anchor Y, top-left (global logical pixels).' },
+              text: { type: 'string', description: 'Text to write (newlines supported).' },
+              color: { type: 'string', description: 'Optional hex color #rrggbb (default #ff5a36).' },
+              width: { type: 'number', description: 'Optional arrow stroke width in logical pixels (default 6).' },
+              size: { type: 'number', description: 'Optional text font size in logical pixels (default 30).' },
+              ttl_ms: { type: 'integer', description: 'Optional auto-erase delay in ms (default 0 = stay until cleared).' },
+            },
+            required: ['kind'],
+            additionalProperties: false,
+          },
+        },
+        id: { type: 'string', description: 'When action="clear": erase only this annotation id (omit to erase all).' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  ),
+  fn(
     'omarchy',
     'Run an Omarchy system command on the user\'s PC (volume, brightness, Wi-Fi, Bluetooth, theme, wallpaper, screenshots/OCR, windows, notifications, reminders, power, packages, launchers, shell/bar/dock settings…). Pass only the arguments after "omarchy", e.g. "audio output volume raise", "brightness display 70%", "network wifi toggle", "theme set tokyo-night", "capture screenshot region copy", "notification send \\"Title\\" \\"Body\\"". Run "commands" (or "commands --json") to list every command, and "<group> --help" for exact syntax. Prefer this over clicking through system settings for OS-level actions. Returns exit code, stdout and stderr.',
     {
@@ -215,7 +255,30 @@ function formatWindows(windows: any[], active: any | null): string {
   return lines.join('\n');
 }
 
-async function runShell(command: string, cwd: string, env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+function killProcessGroup(child: ReturnType<typeof spawn>): void {
+  try {
+    if (child.pid) process.kill(-child.pid, 'SIGTERM');
+    else child.kill('SIGTERM');
+  } catch {
+    try {
+      child.kill('SIGTERM');
+    } catch {}
+  }
+  setTimeout(() => {
+    try {
+      if (child.pid) process.kill(-child.pid, 'SIGKILL');
+    } catch {}
+  }, 1000).unref?.();
+}
+
+async function runShell(
+  command: string,
+  cwd: string,
+  env: Record<string, string>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean }> {
+  if (signal?.aborted) return { code: 130, stdout: '', stderr: 'Command cancelled.', timedOut: false, aborted: true };
   return new Promise((resolve) => {
     const child = spawn('/bin/bash', ['-lc', command], {
       cwd,
@@ -226,6 +289,7 @@ async function runShell(command: string, cwd: string, env: Record<string, string
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let aborted = false;
     const limit = 20000;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -237,27 +301,25 @@ async function runShell(command: string, cwd: string, env: Record<string, string
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGTERM');
-      } catch {
-        try {
-          child.kill('SIGTERM');
-        } catch {}
-      }
-      setTimeout(() => {
-        try {
-          if (child.pid) process.kill(-child.pid, 'SIGKILL');
-        } catch {}
-      }, 1500).unref?.();
+      killProcessGroup(child);
     }, timeoutMs);
     timer.unref?.();
-    child.on('error', (err) => {
+    const onAbort = () => {
+      aborted = true;
+      killProcessGroup(child);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => {
       clearTimeout(timer);
-      resolve({ code: 127, stdout: '', stderr: errorMessage(err), timedOut });
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    child.on('error', (err) => {
+      cleanup();
+      resolve({ code: 127, stdout: '', stderr: errorMessage(err), timedOut, aborted });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
+      cleanup();
+      resolve({ code, stdout, stderr, timedOut, aborted });
     });
   });
 }
@@ -310,21 +372,49 @@ export async function executeTool(name: string, rawArgs: any, ctx: ToolContext):
         return { text: await computer.launchApp(String(args.name ?? ''), Array.isArray(args.args) ? args.args.map(String) : []) };
       case 'computer_wait': {
         const ms = Math.max(100, Math.min(10000, Number(args.ms) || 500));
-        await new Promise((r) => setTimeout(r, ms));
-        return { text: `Waited ${ms} ms.` };
+        await new Promise<void>((resolve) => {
+          if (ctx.signal?.aborted) return resolve();
+          const done = () => {
+            clearTimeout(t);
+            ctx.signal?.removeEventListener('abort', done);
+            resolve();
+          };
+          const t = setTimeout(done, ms);
+          ctx.signal?.addEventListener('abort', done, { once: true });
+        });
+        return { text: ctx.signal?.aborted ? 'Wait cancelled.' : `Waited ${ms} ms.` };
+      }
+      case 'computer_annotate': {
+        const action = String(args.action || '').trim().toLowerCase();
+        if (action === 'clear') {
+          const cleared = clearAnnotations(args.id ? String(args.id) : undefined);
+          return {
+            text: cleared > 0
+              ? `Cleared ${cleared} annotation(s). ${listAnnotations().length} remaining.`
+              : 'No matching annotation to clear.',
+          };
+        }
+        if (action === 'draw') {
+          const created = drawAnnotations(Array.isArray(args.shapes) ? args.shapes : []);
+          const summary = created
+            .map((a) => (a.kind === 'arrow' ? `arrow ${a.id} (${a.from_x},${a.from_y} → ${a.to_x},${a.to_y})` : `text ${a.id} "${a.text.replace(/\s+/g, ' ').slice(0, 40)}" at (${a.x},${a.y})`))
+            .join('; ');
+          return { text: `Drew ${created.length} annotation(s): ${summary}. Use computer_annotate {action:"clear"} to erase them.` };
+        }
+        return { text: 'ERROR: action must be "draw" or "clear"', isError: true };
       }
       case 'omarchy': {
         const omarchyArgs = String(args.args ?? args.command ?? '').trim();
         if (!omarchyArgs) return { text: 'ERROR: args is required (run `omarchy commands` to see available commands)', isError: true };
         const timeoutMs = Math.max(1000, Math.min(120000, Number(args.timeout_ms) || 20000));
-        const r = await runShell(`omarchy ${omarchyArgs}`, ctx.workspace, ctx.env, timeoutMs);
+        const r = await runShell(`omarchy ${omarchyArgs}`, ctx.workspace, ctx.env, timeoutMs, ctx.signal);
         const out = truncate(r.stdout || '', 12000);
         const err = truncate(r.stderr || '', 6000);
-        const parts = [`exit_code: ${r.code ?? 'null'}${r.timedOut ? ` (timed out after ${timeoutMs} ms)` : ''}`];
+        const parts = [`exit_code: ${r.code ?? 'null'}${r.timedOut ? ` (timed out after ${timeoutMs} ms)` : ''}${r.aborted ? ' (cancelled)' : ''}`];
         if (out) parts.push(`stdout:\n${out}`);
         if (err) parts.push(`stderr:\n${err}`);
         if (!out && !err) parts.push('(no output)');
-        const isError = r.code !== 0 || r.timedOut;
+        const isError = r.code !== 0 || r.timedOut || r.aborted;
         return { text: parts.join('\n'), isError };
       }
       case 'shell': {
@@ -336,14 +426,14 @@ export async function executeTool(name: string, rawArgs: any, ctx: ToolContext):
           if (!existsSync(cwd)) return { text: `ERROR: cwd does not exist: ${cwd}`, isError: true };
         }
         const timeoutMs = Math.max(1000, Math.min(120000, Number(args.timeout_ms) || 30000));
-        const r = await runShell(command, cwd, ctx.env, timeoutMs);
+        const r = await runShell(command, cwd, ctx.env, timeoutMs, ctx.signal);
         const out = truncate(r.stdout || '', 12000);
         const err = truncate(r.stderr || '', 6000);
-        const parts = [`exit_code: ${r.code ?? 'null'}${r.timedOut ? ` (timed out after ${timeoutMs} ms)` : ''}`];
+        const parts = [`exit_code: ${r.code ?? 'null'}${r.timedOut ? ` (timed out after ${timeoutMs} ms)` : ''}${r.aborted ? ' (cancelled)' : ''}`];
         if (out) parts.push(`stdout:\n${out}`);
         if (err) parts.push(`stderr:\n${err}`);
         if (!out && !err) parts.push('(no output)');
-        const isError = r.code !== 0 || r.timedOut;
+        const isError = r.code !== 0 || r.timedOut || r.aborted;
         return { text: parts.join('\n'), isError };
       }
       case 'read_file': {

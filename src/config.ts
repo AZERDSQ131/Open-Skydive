@@ -49,7 +49,7 @@ export const CONFIG = {
   transcriptionTimeoutMs: Number(env('TRANSCRIPTION_TIMEOUT_MS', '180000')),
 
   // Agent loop
-  agentMaxSteps: Number(env('AGENT_MAX_STEPS', '16')),
+  agentMaxSteps: Number(env('AGENT_MAX_STEPS', '32')),
   agentMaxHistory: Number(env('AGENT_MAX_HISTORY', '16')),
   agentTimeoutMs: Number(env('AGENT_TIMEOUT_MS', '180000')),
   reasoningEffort: env('REASONING_EFFORT', 'low'),

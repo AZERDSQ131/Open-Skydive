@@ -6,15 +6,22 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 
 ### Floating HUD
 
-- **Fixed logo + live "Listening" pill** at the top center of the screen.
+- **Fixed logo + live "Listening" pill** at the top center of **one** screen only — the primary/first screen (`eDP-1` here), never duplicated on the internal + external displays. Set `OPEN_SKYDIVE_HUD_SCREEN=DP-1` (output name) in the shell environment to choose another screen.
   - Logo in front, frosted warm-beige pill behind it.
   - Warm/neutral palette everywhere — no blue — including the pill and the dashboard.
   - **Live transcription:** while listening, the pill displays what you are saying in real time (partial Voxtral transcript from the backend SSE stream), elided from the left and slightly widened so the latest words stay readable. With nothing spoken it shows `Listening`; after you stop speaking, the final phrase stays visible while Mistral Large 4 executes the command (no `Listening → transcript → En cours…` flicker), then the pill returns to `Listening`.
-  - The pill listens to `GET /v1/events?types=voice` (`voice.state`, `voice.transcript.delta`, `voice.transcript.final`, `voice.result`, `voice.error`) and reconnects automatically if the backend restarts.
+  - The pill listens to `GET /v1/events?types=voice,annotations` (`voice.state`, `voice.transcript.delta`, `voice.transcript.final`, `voice.result`, `voice.error`, `annotations.updated`) and reconnects automatically if the backend restarts.
   - Black 28 × 28 px stop button with a 10 × 10 px off-white square centered pixel-perfectly at `(9, 9)`.
-  - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Pausing really stops: the backend releases the mic + realtime WebSocket and interrupts the active voice run plus cancels queued utterances. Nothing moves or closes.
+  - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Pausing really stops: the backend releases the mic + realtime WebSocket and interrupts the active voice run plus cancels queued utterances. Nothing moves or closes. A new spoken command automatically replaces the task in progress.
   - Only the pill's rounded rectangle takes pointer input; the logo and the rest of the strip are click-through.
   - Clicking the pill (outside the stop button) opens the dashboard.
+
+### Screen annotations overlay (`skydive-annotations`)
+
+- The plugin draws the backend's `GET /v1/annotations` (and `annotations.updated` SSE events) as **arrows and text** on top of every monitor while annotations exist: a full-screen transparent layer-shell surface per output, with an empty input mask (`mask: Region { width: 0; height: 0 }`) and no keyboard focus, so it is completely **click-through** and never steals input.
+- Coordinates are the `computer_snapshot` logical desktop space (multi-monitor bounding box). The HUD converts them using `snapshotOriginX/Y` (min screen x/y across `Quickshell.screens`) minus each screen's logic origin, so arrows/text land on the right monitor even when outputs are stacked or have negative coordinates.
+- Style: bold orange `#ff5a36` fill with a white outline for contrast on any wallpaper (color/size/width overridable by the tool); text supports multiple lines. Annotations persist until the agent calls `computer_annotate {action:"clear"}` / `DELETE /v1/annotations`, or a `ttl_ms` expires.
+- Example: `curl -X POST http://127.0.0.1:4517/v1/annotations -H 'content-type: application/json' -d '{"shapes":[{"kind":"arrow","from_x":200,"from_y":260,"to_x":700,"to_y":460},{"kind":"text","x":740,"y":430,"text":"Clique ici"}]}'` then `curl -X DELETE http://127.0.0.1:4517/v1/annotations`.
 
 ### Mini dashboard (`Tableau de bord`)
 
@@ -62,8 +69,9 @@ The HUD is the voice surface of the backend. When you stop speaking, the final t
 | UI block | Backend endpoint |
 |---|---|
 | Status chip, counts, transcription catalog, key source | `GET /v1/status` |
-| Live transcript + voice state (SSE) | `GET /v1/events?types=voice` (`voice.transcript.delta`, `voice.state`, `voice.transcript.final`, `voice.result`) |
+| Live transcript + voice state + annotations (SSE) | `GET /v1/events?types=voice,annotations` (`voice.transcript.delta`, `voice.state`, `voice.transcript.final`, `voice.result`, `annotations.updated`) |
 | Voice status / pause / resume / start | `GET /v1/voice/status`, `POST /v1/voice/pause`, `POST /v1/voice/resume`, `POST /v1/voice/start` |
+| Screen annotations (load + live draw/erase) | `GET /v1/annotations` (+ SSE `annotations.updated`), `POST /v1/annotations`, `DELETE /v1/annotations`, `DELETE /v1/annotations/:id` |
 | KPI tiles + 7-day activity chart | `GET /v1/usage?days=7` |
 | Audio call count/latency, RSS memory | `GET /v1/metrics` |
 | Vault key presence (`MISTRAL_API_KEY`) | `GET /v1/secrets` |
@@ -76,7 +84,7 @@ The key is never returned by any endpoint and is never rendered back into the fi
 
 | File | Purpose |
 |---|---|
-| `hud/Service.qml` | Quickshell/Omarchy service: HUD overlay, dashboard overlay, persistence, backend polling, IPC |
+| `hud/Service.qml` | Quickshell/Omarchy service: single-screen HUD overlay, full-screen annotation overlay (Canvas), dashboard overlay, persistence, backend polling, IPC |
 | `hud/manifest.json` | Plugin manifest (`kinds: ["service"]`, id `skydive.logo`) |
 | `hud/logo.png` | Transparent 1024 × 1024 logo mark (installed as `skydive-logo.png`) |
 | `hud/install.sh` | Copies the plugin to `~/.config/omarchy/plugins/skydive.logo/`, seeds settings, enables the plugin in `shell.json` |
@@ -145,11 +153,14 @@ omarchy-shell skydive.logo selectTranscriptionModel 'voxtral-mini-latest'
 omarchy-shell skydive.logo saveSettings
 omarchy-shell skydive.logo saveApiKey 'votre-cle-mistral'
 omarchy-shell skydive.logo removeVaultKey
+omarchy-shell skydive.logo toggleListening
+omarchy-shell skydive.logo pauseVoice
+omarchy-shell skydive.logo resumeVoice
 ```
 
 - `selectTranscriptionModel` changes the draft only; call `saveSettings` to persist (same as **Enregistrer**) or `closeSettings` to discard.
 - `saveApiKey` stores the Mistral key through the backend vault and then saves + closes the dashboard, exactly like typing a key and pressing **Enregistrer**.
-- `status` returns JSON with `widgetHidden`, `settingsOpen`, `listening`, `transcriptionModel`, `savedTranscriptionModel`, `backendOnline`, `mistralConfigured`, `mistralSource`.
+- `status` returns JSON with `widgetHidden`, `settingsOpen`, `listening`, `voiceState`, `liveTranscript`, `transcriptionModel`, `savedTranscriptionModel`, `backendOnline`, `mistralConfigured`, `mistralSource`, `hudScreen`, `screens`, `screenLayout` (x/y/width/height logical per screen), `snapshotOrigin` (desktop bounding-box origin for annotations) and `annotationCount`.
 
 ## Model sources
 
@@ -161,7 +172,7 @@ omarchy-shell skydive.logo removeVaultKey
 - Palette comes from the "Listening" pill: warm beige gradient, plum text `#392d40`, soft translucent white cards, neutral black primary button. No blue accents anywhere in the HUD or dashboard.
 - Layout: 760 × 636 px card centered over a dimmed warm backdrop — header, API Mistral + model cards, four KPI tiles, activity chart + system panel, footer.
 - Typography: Adwaita Sans for labels/values, JetBrainsMono Nerd Font for model ids and endpoint details; formatting uses French thousands separators and narrow no-break spaces.
-- The HUD layer stays input-transparent except for the pill. `OverlayWindow` (from `qs.Ui`) gives the dashboard exclusive keyboard focus while open (search field, Escape) and unmaps completely when hidden.
+- The HUD layer stays input-transparent except for the pill. `OverlayWindow` (from `qs.Ui`) gives the dashboard exclusive keyboard focus while open (search field, Escape) and unmaps completely when hidden. Annotation layers are unmapped when there are no annotations and use an empty input mask when visible, so they never block clicks.
 - All strings from the backend or CLI are rendered as `Text.PlainText`.
 
 ## Remove

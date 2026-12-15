@@ -161,10 +161,11 @@ type Part =
 ### Run lifecycle & queueing
 
 - A thread executes **one run at a time**. A message sent while a run is active is accepted, persisted, queued (`queued: true`, `run.queued`), and starts automatically when the previous run finishes. Queued work survives a backend restart.
-- `POST /v1/threads/:id/interrupt` interrupts the active run (aborts the in-flight Mistral request; any running tool finishes first). The run finishes with `run.completed` and `status: "interrupted"`; queued runs then continue.
+- `POST /v1/threads/:id/interrupt` interrupts the active run: it aborts the in-flight Mistral request and cancels running `shell`/`omarchy`/`computer_wait` calls promptly. The run finishes with `run.completed` and `status: "interrupted"`; queued runs then continue.
+- **Voice preemption:** a new voice utterance (or `/v1/voice/say`) does not queue behind the current voice task — the backend interrupts the active run and cancels queued voice runs on the voice thread before submitting the new command. Typed chat messages keep the normal queue behavior.
 - On boot, runs left in `running` state are marked `interrupted` (`"Backend restarted while the run was in progress"`), and queued runs are resumed.
 - Runs record latency: `dispatchMs` (accept → first Mistral response byte), `ttftMs` (accept → first reasoning/text/tool token), `durationMs`.
-- The Mistral harness runs at most `OPEN_SKYDIVE_AGENT_MAX_STEPS` (default 16) model↔tool iterations per turn; exceeding it fails the run with `mistral_max_steps`.
+- The Mistral harness runs at most `OPEN_SKYDIVE_AGENT_MAX_STEPS` (default 32) model↔tool iterations per turn; exceeding it fails the run with `mistral_max_steps`.
 
 ### Permissions
 
@@ -196,11 +197,25 @@ A denied action returns `DENIED: the user refused this action…` to the model a
 | `computer_list_windows` | Text-only window list (cheap). |
 | `computer_focus_window` | Focus by `title` substring, `pid`, or `window_id`. |
 | `computer_launch_app` | Launch an app/command (`name`, optional `args[]`); spawned detached. |
-| `computer_wait` | Sleep 100–10000 ms (let the UI update). |
+| `computer_wait` | Sleep 100–10000 ms (let the UI update); cancelled promptly when the run is interrupted. |
+| `computer_annotate` | Draw arrows/text on the screen overlay or erase them. `{ action: "draw", shapes: [{ kind: "arrow", from_x, from_y, to_x, to_y, color?, width?, ttl_ms? } \| { kind: "text", x, y, text, color?, size?, ttl_ms? }] }` (1–20 shapes per call) or `{ action: "clear", id? }`. Coordinates are global logical pixels in the latest `computer_snapshot` space (multi-monitor bounding box). Default color `#ff5a36`, arrow width 6, text size 30. |
 | `omarchy` | Run an **Omarchy CLI** command (`args`, `timeout_ms?`) — volume, brightness, Wi-Fi, Bluetooth, theme/wallpaper/fonts, screenshots/OCR/recording, windows/monitors, notifications, reminders, power/session, packages, launchers, bar/dock/menu. E.g. `audio output volume raise`, `brightness display 70%`, `network wifi toggle`, `capture screenshot region copy`. Run `omarchy commands` for the full catalog. |
 | `shell` | Run a bash command (`command`, `cwd?`, `timeout_ms?`), returns exit code/stdout/stderr. |
 | `read_file` | Read a UTF-8 file inside the agent workspace. |
 | `write_file` | Create/overwrite/append a file inside the agent workspace (use for `.memory/`, `soul.md`, `skills/`). |
+
+### Screen annotations (`/v1/annotations`)
+
+Transient arrows and text labels drawn on top of every monitor by the HUD's transparent click-through overlay (`skydive-annotations` in the Omarchy Shell plugin). State is in memory in the backend; every change emits a global `annotations.updated` SSE event `{ annotations: [...] }` (filter with `?types=annotations`). Coordinates use the `computer_snapshot` space (snapshot origin = top-left of the desktop bounding box across all monitors), so drawings work with side-by-side, stacked or negative multi-monitor layouts. The agent uses the `computer_annotate` tool; frontends can use the REST endpoints directly.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/v1/annotations` | `{ data: Annotation[], count }` — current annotations in creation order. |
+| POST | `/v1/annotations` | `{ shapes: [shape...] }` or a single shape `{ kind: "arrow"\|"text", ... }` → `201 { data: created[], annotations }`. Arrow: `from_x, from_y, to_x, to_y`; text: `x, y, text`. Optional `color` (`#rrggbb`), `width` (1–30), `size` (8–200), `ttl_ms` (auto-erase). |
+| DELETE | `/v1/annotations` | Erase all annotations → `{ cleared, annotations: [] }`. |
+| DELETE | `/v1/annotations/:id` | Erase one annotation by id → `{ cleared, annotations }`. |
+
+`annotations.updated` is also emitted when a `ttl_ms` timer expires or the agent calls `computer_annotate { action: "clear" }`.
 
 ---
 
@@ -212,7 +227,7 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 2. Connects to Mistral Realtime (`wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=voxtral-mini-transcribe-realtime-3`) with `session.update`: `audio_format: pcm_s16le @ 16 kHz`, `target_streaming_delay_ms: 480`, optional `language` / `context_bias`, **`turn_detection: {}`**.
 3. Captures the microphone with `parec` (PulseAudio/PipeWire) or `arecord` (ALSA) — or `OPEN_SKYDIVE_MIC_CMD` — and streams 100 ms PCM frames (`input_audio.append`).
 4. Live partial captions come from `transcription.text.delta`. When you stop speaking (`turn.end`), the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and submits the text to the voice thread.
-5. The final transcript is sent to **Mistral Large 4**, which can act with the **Omarchy CLI** (`omarchy` tool: system commands) and the **computer-use** tools (`computer_*`), plus `shell`/workspace files. Its reply streams as normal `thread.*` events and `voice.result`. New utterances spoken meanwhile are queued on the same thread.
+5. The final transcript is sent to **Mistral Large 4**, which can act with the **Omarchy CLI** (`omarchy` tool: system commands), the **computer-use** tools (`computer_*`, including `computer_annotate`) and `shell`/workspace files. Its reply streams as normal `thread.*` events and `voice.result`. The voice loop is latest-command-wins: a new utterance spoken meanwhile interrupts the active voice run and cancels queued voice runs before submitting the new one (running shell/omarchy/wait tools are aborted promptly). Typed messages on the thread still queue normally.
 
 ### Voice state
 
@@ -227,7 +242,7 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 | POST | `/v1/voice/stop` | Stop listening, release mic/WS and interrupt active/queued voice runs → `idle`. |
 | POST | `/v1/voice/pause` | Pause listening: releases mic/WS, interrupts the active voice run and cancels queued runs, remembers `enabled` → `paused`. |
 | POST | `/v1/voice/resume` | Reconnect mic/WS after pause → `listening`. |
-| POST | `/v1/voice/say` | `{ text* }` — inject a final transcript/typed command into the voice pipeline without a microphone (updates `lastFinal`, emits `voice.transcript.final`, dispatches to the agent). |
+| POST | `/v1/voice/say` | `{ text* }` — inject a final transcript/typed command into the voice pipeline without a microphone (updates `lastFinal`, emits `voice.transcript.final`, preempts any active/queued voice run, dispatches to the agent). |
 
 ### Voice events (global SSE `/v1/events`, filter `types=voice`)
 
@@ -240,7 +255,7 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 | `voice.result` | `{ runId, threadId, status, text, error, ts }` — agent finished replying. |
 | `voice.error` | `{ error }` — key missing, mic failure, WS error (state may become `error`). |
 
-The agent's actions/replies also emit `thread.text.delta`, `thread.reasoning.delta`, `thread.tool.started`, `thread.tool.completed`, `thread.run.completed`, etc. on the same global stream. `voice.transcript.final` is followed immediately by `voice.state: "thinking"` (before the run is submitted) and `voice.result` is followed by `voice.state: "listening"` once the queue drains, so clients can keep the final transcript visible without a `listening` flash.
+The agent's actions/replies also emit `thread.text.delta`, `thread.reasoning.delta`, `thread.tool.started`, `thread.tool.completed`, `thread.run.completed`, etc. on the same global stream, and screen annotations emit `annotations.updated` (`{ annotations }`, filter with `types=annotations`). `voice.transcript.final` is followed immediately by `voice.state: "thinking"` (before the run is submitted) and `voice.result` is followed by `voice.state: "listening"` once the queue drains, so clients can keep the final transcript visible without a `listening` flash.
 
 ---
 
@@ -628,7 +643,7 @@ Canonical environment variables (`src/config.ts`); legacy `SKYDIVE_*` names stil
 | `OPEN_SKYDIVE_MISTRAL_BASE_URL` | `https://api.mistral.ai` | Mistral API base URL (REST + WebSocket) |
 | `OPEN_SKYDIVE_MISTRAL_MODEL` | `mistral-large-4` | Agent model |
 | `OPEN_SKYDIVE_REASONING_EFFORT` | `low` | Mistral Large 4 reasoning effort (`low`/`medium`/`high`; empty to omit) |
-| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `16` | Max model↔tool iterations per run |
+| `OPEN_SKYDIVE_AGENT_MAX_STEPS` | `32` | Max model↔tool iterations per run |
 | `OPEN_SKYDIVE_AGENT_MAX_HISTORY` | `16` | Max previous thread messages replayed as history |
 | `OPEN_SKYDIVE_AGENT_TIMEOUT_MS` | `180000` | Per-request Mistral API timeout |
 | `OPEN_SKYDIVE_TRANSCRIPTION_MODEL` | `voxtral-mini-transcribe-3` | File transcription model |
@@ -655,6 +670,7 @@ Canonical environment variables (`src/config.ts`); legacy `SKYDIVE_*` names stil
 2. **Models** — `mistral-large-4` (agent, default), `voxtral-mini-transcribe-3` (files), `voxtral-mini-transcribe-realtime-3` (live voice). `GET /v1/models` lists tool-capable chat models.
 3. **Computer use** — the backend starts `cua-driver serve` on demand with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` (Hyprland discovery + native capture + global input via `delivery_mode: "foreground"`). If an existing daemon was started without that flag it is restarted once. Without cua-driver, `hyprctl` (windows/focus), `grim` (screenshots) and `wtype` (keyboard) still work; mouse clicks require cua-driver. `GET /v1/computer/status` reports readiness.
 4. **Microphone** — `parec` (PulseAudio/PipeWire) is preferred, `arecord` (ALSA) is the fallback, or set `OPEN_SKYDIVE_MIC_CMD` to any command that writes 16 kHz mono signed-16-bit little-endian PCM to stdout. The live voice loop is started 150 ms after boot when a Mistral key is present.
+5. **HUD screen & annotations** — the Omarchy Shell plugin renders its single pill/logo on the primary/first screen (`OPEN_SKYDIVE_HUD_SCREEN` overrides the output name) and subscribes to `/v1/events?types=voice,annotations`; `annotationCount` and `screenLayout` are exposed by `omarchy-shell skydive.logo status`. Without the HUD, the backend still stores and serves annotations over REST/SSE.
 
 ---
 

@@ -29,6 +29,9 @@ Item {
   property bool voiceControlBusy: false
   property string voiceControlAction: ""
 
+  // Annotations écran (flèches / texte) envoyées par le backend (SSE annotations.updated)
+  property var annotations: []
+
   readonly property string liveTail: {
     var t = String(root.liveTranscript || "").trim()
     if (t.length <= 72) return t
@@ -57,6 +60,43 @@ Item {
   readonly property string configPath: configDir + "/settings.json"
   readonly property string backendBase: (Quickshell.env("OPEN_SKYDIVE_URL") || Quickshell.env("SKYDIVE_BACKEND_URL") || "http://127.0.0.1:4517").replace(/\/+$/, "")
   readonly property string backendDisplay: backendBase.replace(/^https?:\/\//, "")
+
+  // Un seul HUD (pas de doublon écran interne + écran externe). Par défaut le premier
+  // écran (écran principal) ; OPEN_SKYDIVE_HUD_SCREEN=DP-1 permet d'en choisir un autre.
+  readonly property string preferredHudScreen: String(Quickshell.env("OPEN_SKYDIVE_HUD_SCREEN") || "").trim()
+  readonly property var hudScreens: {
+    var screens = Quickshell.screens
+    if (!screens || screens.length === 0) return []
+    if (root.preferredHudScreen !== "") {
+      for (var i = 0; i < screens.length; i++) {
+        if (String(screens[i].name) === root.preferredHudScreen) return [screens[i]]
+      }
+    }
+    return [screens[0]]
+  }
+  // Cua's multi-monitor snapshots are normalised to the desktop bounding box
+  // (origin = top-left of the leftmost/topmost monitor). Convert snapshot
+  // coordinates to compositor logical coordinates before mapping to a screen.
+  readonly property real snapshotOriginX: {
+    var screens = Quickshell.screens
+    if (!screens || screens.length === 0) return 0
+    var m = Number(screens[0].x) || 0
+    for (var i = 1; i < screens.length; i++) {
+      var v = Number(screens[i].x) || 0
+      if (v < m) m = v
+    }
+    return m
+  }
+  readonly property real snapshotOriginY: {
+    var screens = Quickshell.screens
+    if (!screens || screens.length === 0) return 0
+    var m = Number(screens[0].y) || 0
+    for (var i = 1; i < screens.length; i++) {
+      var v = Number(screens[i].y) || 0
+      if (v < m) m = v
+    }
+    return m
+  }
 
   // Catalogue local (remplacé par celui du backend dès qu'il répond).
   property var transcriptionModels: [
@@ -179,6 +219,96 @@ Item {
   function fmtAudioLimit(v) {
     var n = Number(v) || 0
     return n > 0 ? Math.round(n / 1048576) + "\u202fMo max" : "—"
+  }
+
+  // ------------------------------------------------------ annotation overlay
+
+  function drawAnnotationArrow(ctx, x1, y1, x2, y2, color, width) {
+    var dx = x2 - x1
+    var dy = y2 - y1
+    var len = Math.sqrt(dx * dx + dy * dy)
+    var angle = Math.atan2(dy, dx)
+    var head = Math.max(14, Math.min(42, width * 4.5 + 6))
+    var spread = Math.PI / 7
+    var w = Math.max(1, Math.min(30, Number(width) || 6))
+    function strokeWith(col, lw) {
+      ctx.strokeStyle = col
+      ctx.lineWidth = lw
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x2, y2)
+      if (len > 1) {
+        ctx.moveTo(x2, y2)
+        ctx.lineTo(x2 + head * Math.cos(angle + Math.PI - spread), y2 + head * Math.sin(angle + Math.PI - spread))
+        ctx.moveTo(x2, y2)
+        ctx.lineTo(x2 + head * Math.cos(angle + Math.PI + spread), y2 + head * Math.sin(angle + Math.PI + spread))
+      }
+      ctx.stroke()
+    }
+    strokeWith("rgba(255,255,255,0.95)", w + 5)
+    strokeWith(color, w)
+  }
+
+  function drawAnnotationText(ctx, x, y, text, color, size) {
+    var px = Math.max(8, Math.min(200, Number(size) || 30))
+    ctx.font = "700 " + Math.round(px) + "px \"Adwaita Sans\""
+    ctx.textAlign = "left"
+    ctx.textBaseline = "top"
+    ctx.lineJoin = "round"
+    ctx.lineCap = "round"
+    var lines = String(text || "").split("\n")
+    var lineHeight = Math.round(px * 1.22)
+    for (var i = 0; i < lines.length; i++) {
+      var ly = y + i * lineHeight
+      ctx.strokeStyle = "rgba(255,255,255,0.96)"
+      ctx.lineWidth = Math.max(4, px * 0.16)
+      ctx.strokeText(lines[i], x, ly)
+      ctx.fillStyle = color
+      ctx.fillText(lines[i], x, ly)
+    }
+  }
+
+  function paintAnnotations(ctx, win, items) {
+    ctx.clearRect(0, 0, win.width, win.height)
+    if (!items || items.length === 0) return
+    ctx.save()
+    ctx.lineCap = "round"
+    ctx.lineJoin = "round"
+    var ox = Number(win.originX) || 0
+    var oy = Number(win.originY) || 0
+    var shiftX = root.snapshotOriginX - ox
+    var shiftY = root.snapshotOriginY - oy
+    for (var i = 0; i < items.length; i++) {
+      var a = items[i]
+      if (!a || typeof a !== "object") continue
+      var color = (typeof a.color === "string" && a.color !== "") ? a.color : "#ff5a36"
+      if (a.kind === "arrow") {
+        var x1 = Number(a.from_x) + shiftX
+        var y1 = Number(a.from_y) + shiftY
+        var x2 = Number(a.to_x) + shiftX
+        var y2 = Number(a.to_y) + shiftY
+        if (!isFinite(x1) || !isFinite(y1) || !isFinite(x2) || !isFinite(y2)) continue
+        root.drawAnnotationArrow(ctx, x1, y1, x2, y2, color, a.width)
+      } else if (a.kind === "text") {
+        var lx = Number(a.x) + shiftX
+        var ly = Number(a.y) + shiftY
+        if (!isFinite(lx) || !isFinite(ly)) continue
+        root.drawAnnotationText(ctx, lx, ly, a.text, color, a.size)
+      }
+    }
+    ctx.restore()
+  }
+
+  function applyAnnotations(raw) {
+    var j = root.parseJsonSafe(raw)
+    if (!j) return
+    if (Array.isArray(j.data)) root.annotations = j.data
+    else if (Array.isArray(j.annotations)) root.annotations = j.annotations
+  }
+
+  function refreshAnnotations() {
+    if (annotationsProcess.running) return
+    annotationsProcess.running = true
   }
 
   // ------------------------------------------------------------------ actions
@@ -426,6 +556,8 @@ Item {
       root.liveTranscript = ""
     } else if (ev.type === "voice.command") {
       root.voiceState = "thinking"
+    } else if (ev.type === "annotations.updated") {
+      if (Array.isArray(d.annotations)) root.annotations = d.annotations
     }
   }
 
@@ -657,16 +789,29 @@ Item {
     }
   }
 
-  // Un seul flux SSE pour la pastille : transcription partielle + état de la boucle vocale.
+  Process {
+    id: annotationsProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/annotations"]
+    stdout: StdioCollector { id: annotationsStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyAnnotations(annotationsStdout.text)
+    }
+  }
+
+  // Un seul flux SSE pour la pastille + les annotations écran.
   Process {
     id: voiceEventsProcess
-    command: ["curl", "-N", "-sS", "--connect-timeout", "2", root.backendBase + "/v1/events?types=voice"]
+    command: ["curl", "-N", "-sS", "--connect-timeout", "2", root.backendBase + "/v1/events?types=voice,annotations"]
     stdout: SplitParser {
       splitMarker: "\n\n"
       onRead: function(data) { root.handleVoiceFrame(data) }
     }
     stderr: StdioCollector { waitForEnd: true }
-    onStarted: root.refreshVoice()
+    onStarted: {
+      root.refreshVoice()
+      root.refreshAnnotations()
+    }
     onExited: function(exitCode) {
       voiceEventsRestart.start()
     }
@@ -698,6 +843,8 @@ Item {
     function saveApiKey(key: string): void { root.keyInput = String(key || ""); root.saveAll() }
     function removeVaultKey(): void { root.removeVaultKey() }
     function status(): string {
+      var screenNames = []
+      for (var i = 0; i < Quickshell.screens.length; i++) screenNames.push(String(Quickshell.screens[i].name))
       return JSON.stringify({
         widgetHidden: root.widgetHidden,
         settingsOpen: root.settingsOpen,
@@ -708,7 +855,19 @@ Item {
         savedTranscriptionModel: root.savedTranscriptionModel,
         backendOnline: root.backendOnline,
         mistralConfigured: root.mistralConfigured,
-        mistralSource: root.mistralSource
+        mistralSource: root.mistralSource,
+        hudScreen: root.hudScreens.length > 0 ? String(root.hudScreens[0].name) : "",
+        screens: screenNames,
+        screenLayout: (function() {
+          var out = []
+          for (var j = 0; j < Quickshell.screens.length; j++) {
+            var s = Quickshell.screens[j]
+            out.push({ name: String(s.name), x: Number(s.x), y: Number(s.y), width: Number(s.width), height: Number(s.height) })
+          }
+          return out
+        })(),
+        snapshotOrigin: { x: root.snapshotOriginX, y: root.snapshotOriginY },
+        annotationCount: root.annotations.length
       })
     }
   }
@@ -717,13 +876,14 @@ Item {
     ensureDirProcess.running = true
     root.refreshBackend()
     root.refreshVoice()
+    root.refreshAnnotations()
     voiceEventsProcess.running = true
   }
 
   // ------------------------------------------------------- widget flottant
 
   Variants {
-    model: Quickshell.screens
+    model: root.hudScreens
 
     PanelWindow {
       id: overlay
@@ -904,6 +1064,43 @@ Item {
           mipmap: true
           cache: true
           asynchronous: false
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------- annotations plein écran (agents)
+
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      id: annotationWindow
+      required property var modelData
+      readonly property real originX: Number(modelData && modelData.x !== undefined ? modelData.x : 0)
+      readonly property real originY: Number(modelData && modelData.y !== undefined ? modelData.y : 0)
+
+      screen: modelData
+      visible: root.annotations.length > 0
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "skydive-annotations"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      anchors { top: true; bottom: true; left: true; right: true }
+      // Surface entièrement click-through : les flèches/textes ne captent jamais la souris.
+      mask: Region { x: 0; y: 0; width: 0; height: 0 }
+
+      Canvas {
+        id: annotationCanvas
+        anchors.fill: parent
+        property var items: root.annotations
+        onItemsChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+          var c = getContext("2d")
+          root.paintAnnotations(c, annotationWindow, items)
         }
       }
     }
