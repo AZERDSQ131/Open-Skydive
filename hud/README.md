@@ -6,11 +6,13 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 
 ### Floating HUD
 
-- **Fixed logo + "Listening" pill** at the top center of the screen.
+- **Fixed logo + live "Listening" pill** at the top center of the screen.
   - Logo in front, frosted warm-beige pill behind it.
   - Warm/neutral palette everywhere — no blue — including the pill and the dashboard.
+  - **Live transcription:** while listening, the pill displays what you are saying in real time (partial Voxtral transcript from the backend SSE stream), elided from the left and slightly widened so the latest words stay readable. With nothing spoken it shows `Listening`, then `En cours…` while the agent executes the command.
+  - The pill listens to `GET /v1/events?types=voice` (`voice.state`, `voice.transcript.delta`, `voice.transcript.final`, `voice.result`, `voice.error`) and reconnects automatically if the backend restarts.
   - Black 28 × 28 px stop button with a 10 × 10 px off-white square centered pixel-perfectly at `(9, 9)`.
-  - Clicking stop toggles **Listening ↔ Paused** (black circular play icon when paused). Nothing moves or closes.
+  - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Nothing moves or closes.
   - Only the pill's rounded rectangle takes pointer input; the logo and the rest of the strip are click-through.
   - Clicking the pill (outside the stop button) opens the dashboard.
 
@@ -21,7 +23,7 @@ Opened by clicking the pill. Styled with the exact pill palette (warm beige grad
 - **Header** — logo, “Skydive / Tableau de bord”, live backend status chip (`Backend en ligne` / `Backend hors ligne`), refresh icon, close **✕**.
 - **API Mistral**
   - Masked API-key field (`echoMode: Password`); leaves empty to keep the current key.
-  - Live connection state and key source: `OpenCode`, `Coffre Open-Skydive`, `Variable d'environnement`, or `Non configurée`.
+  - Live connection state and key source: `Coffre Open-Skydive`, `Variable d'environnement`, or `Non configurée` (the legacy `OpenCode` label is kept only for older backends).
   - Saving happens through the single **Enregistrer** button: if a key is typed, it is stored via `PUT /v1/secrets/MISTRAL_API_KEY` in the encrypted backend vault (AES-256-GCM) before the model is saved and the window closes.
   - `Retirer la clé` appears only when a key is stored in the vault and calls `DELETE /v1/secrets/MISTRAL_API_KEY`.
   - Footer line shows protocol facts from the backend: `Streaming SSE · 100 Mo max · /v1/audio/transcriptions`.

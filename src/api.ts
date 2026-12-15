@@ -989,9 +989,9 @@ add(
       const a = resolveAgentRow(String(b.agentId));
       b.agentId = a.id;
     }
-    return voice.start({ language: b.language, agentId: b.agentId, threadId: b.threadId });
+    return voice.start({ language: b.language, agentId: b.agentId, threadId: b.threadId, device: b.device });
   },
-  { summary: 'Start live listening (mic → realtime transcription → agent). Body: { language?, agentId?, threadId? }', tag: 'voice' },
+  { summary: 'Start live listening (mic → realtime transcription → agent). Body: { language?, agentId?, threadId?, device? }', tag: 'voice' },
 );
 
 add('POST', '/v1/voice/stop', async () => voice.stop(), { summary: 'Stop live listening and release the microphone', tag: 'voice' });

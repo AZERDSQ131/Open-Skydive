@@ -287,6 +287,7 @@ class VoiceService {
   private backoffMs = 500;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private language = CONFIG.voiceLanguage;
+  private micDevice = CONFIG.voiceMicDevice;
   private agentId = '';
   private threadId = '';
   private partial = '';
@@ -312,7 +313,7 @@ class VoiceService {
       lastFinal: this.lastFinal,
       threadId: this.threadId || null,
       agentId: this.agentId || null,
-      mic: { active: !!this.mic, source: this.micKind || null },
+      mic: { active: !!this.mic, source: this.micKind || null, device: this.micDevice || null },
       transcription: {
         provider: 'mistral',
         model: this.sessionModel || CONFIG.realtimeModel,
@@ -407,11 +408,12 @@ class VoiceService {
   }
 
   private stopMic(): void {
-    if (this.mic) {
+    const child = this.mic;
+    this.mic = null; // detach first so the exit handler treats it as an intentional stop
+    if (child) {
       try {
-        this.mic.kill('SIGTERM');
+        child.kill('SIGTERM');
       } catch {}
-      this.mic = null;
     }
     this.micBuffer = Buffer.alloc(0);
   }
@@ -419,11 +421,12 @@ class VoiceService {
   private teardown(): void {
     this.clearReconnect();
     this.stopMic();
-    if (this.transcriber) {
+    const old = this.transcriber;
+    this.transcriber = null;
+    if (old) {
       try {
-        this.transcriber.close();
+        old.close();
       } catch {}
-      this.transcriber = null;
     }
   }
 
@@ -440,10 +443,12 @@ class VoiceService {
     } else if (existsSync('/usr/bin/parec') || existsSync('/bin/parec')) {
       cmd = 'parec';
       args = ['--format=s16le', `--rate=${rate}`, '--channels=1', '--latency-msec=40'];
+      if (this.micDevice) args.push(`--device=${this.micDevice}`);
       kind = 'parec';
     } else if (existsSync('/usr/bin/arecord') || existsSync('/bin/arecord')) {
       cmd = 'arecord';
       args = ['-q', '-f', 'S16_LE', '-r', String(rate), '-c', '1', '-t', 'raw'];
+      if (this.micDevice) args.push('-D', this.micDevice);
       kind = 'arecord';
     } else {
       throw new Error('No microphone capture tool found (install pulseaudio-utils/parec or alsa-utils/arecord, or set OPEN_SKYDIVE_MIC_CMD).');
@@ -471,7 +476,9 @@ class VoiceService {
       micErr = (micErr + d.toString()).slice(-500);
     });
     child.on('exit', (code, signal) => {
-      if (this.mic === child) this.mic = null;
+      // Ignore exits of captures we replaced/killed ourselves (voice switch, pause, reconnect).
+      if (this.mic !== child) return;
+      this.mic = null;
       if (this.wanted && !this.paused) {
         this.error = `microphone capture stopped (code ${code ?? signal})${micErr ? `: ${micErr.trim().slice(-200)}` : ''}`;
         publishGlobal('voice.error', { error: this.error });
@@ -486,11 +493,12 @@ class VoiceService {
     this.connecting = true;
     this.clearReconnect();
     this.stopMic();
-    if (this.transcriber) {
+    const previousTranscriber = this.transcriber;
+    this.transcriber = null;
+    if (previousTranscriber) {
       try {
-        this.transcriber.close();
+        previousTranscriber.close();
       } catch {}
-      this.transcriber = null;
     }
     try {
       await this.ensureTarget();
@@ -522,6 +530,7 @@ class VoiceService {
           publishGlobal('voice.error', { error: err });
         },
         onClose: () => {
+          if (this.transcriber !== transcriber) return; // intentional close (switch/pause/reconnect)
           if (this.wanted && !this.paused) {
             this.stopMic();
             this.transcriber = null;
@@ -561,8 +570,9 @@ class VoiceService {
     }
   }
 
-  async start(opts: { language?: string; agentId?: string; threadId?: string } = {}): Promise<Record<string, any>> {
+  async start(opts: { language?: string; agentId?: string; threadId?: string; device?: string } = {}): Promise<Record<string, any>> {
     if (opts.language !== undefined) this.language = opts.language;
+    if (opts.device !== undefined) this.micDevice = String(opts.device || '');
     if (opts.agentId) {
       const a = findAgentRow(opts.agentId);
       if (!a) throw new Error(`agent not found: ${opts.agentId}`);
@@ -603,7 +613,7 @@ class VoiceService {
     return this.status();
   }
 
-  async restart(opts: { language?: string; agentId?: string; threadId?: string } = {}): Promise<Record<string, any>> {
+  async restart(opts: { language?: string; agentId?: string; threadId?: string; device?: string } = {}): Promise<Record<string, any>> {
     this.teardown();
     this.wanted = false;
     this.paused = false;

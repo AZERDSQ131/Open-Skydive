@@ -23,7 +23,7 @@ Skydive turns words into actions: you speak or type what you want, and an agent 
 
 OpenAI's Skydive is built around a fast, always-on computer-use loop with voice, live screen understanding, a lightweight overlay, and instant interruption. Open-Skydive targets the same experience with open building blocks:
 
-- **Talk, and it acts** — the backend starts listening at launch: microphone → Mistral Voxtral Realtime → final transcript → Mistral Large 4 → computer-use tools. Live captions stream while you speak; the agent answers in 1–2 spoken-style sentences after doing the work.
+- **Talk, and it acts** — the backend starts listening at launch: microphone → Mistral Voxtral Realtime → final transcript → Mistral Large 4 → computer-use tools. Live captions stream while you speak (the HUD pill shows your words instead of "Listening"), then the agent answers in 1–2 spoken-style sentences after doing the work.
 - **Computer-use first** — the agent sees the actual screen (screenshots + window list) and drives the real mouse and keyboard on your desktop (Hyprland/Wayland today via cua-driver, with cross-platform cua-driver coverage elsewhere). `shell` and workspace files are available when a command is more reliable.
 - **Watch it work** — every run streams text, reasoning, tool calls, tool results, permission prompts and usage over NDJSON and SSE (`/v1/threads/:id/events` with replay/`Last-Event-ID`).
 - **Stay in control** — stop/interrupt a run at any time (`/v1/threads/:id/interrupt`), pause/resume listening, answer permission prompts yourself (`confirmShell` / `confirmComputer`) or let it run hands-free, and keep the Mistral key in an encrypted local vault.
@@ -183,6 +183,7 @@ Environment variables are read in `src/config.ts`. The canonical prefix is `OPEN
 | `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` | `800` | Wait after `turn.end` for trailing words before dispatching |
 | `OPEN_SKYDIVE_VOICE_AGENT` | `skydive` | Agent handle/id that receives voice commands |
 | `OPEN_SKYDIVE_MIC_CMD` | _(auto: parec → arecord)_ | Custom capture command emitting 16 kHz mono s16le PCM on stdout |
+| `OPEN_SKYDIVE_MIC_DEVICE` | _(default source)_ | Capture device/source passed to parec (`--device`) or arecord (`-D`); can also be overridden per `POST /v1/voice/start` (`device`) |
 | `OPEN_SKYDIVE_CUA_DRIVER_BIN` | `cua-driver` | cua-driver binary |
 | `OPEN_SKYDIVE_CUA_WAYLAND` | `1` | Start/use cua-driver with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` |
 | `OPEN_SKYDIVE_DEBUG` | _(unset)_ | Log unhandled API errors |

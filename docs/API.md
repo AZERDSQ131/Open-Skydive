@@ -218,8 +218,8 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/voice/status` | `{ state, enabled, paused, listening, partial, lastFinal, threadId, agentId, mic: {active, source}, transcription: {provider, model, connected, language, keyConfigured, keySource}, activeRunId, pendingRuns, error, config: {autostart, delayMs, turnFlushMs, sampleRate} }`. |
-| POST | `/v1/voice/start` | `{ language?, agentId?, threadId? }` — start listening (connects WS + mic). Returns status. |
+| GET | `/v1/voice/status` | `{ state, enabled, paused, listening, partial, lastFinal, threadId, agentId, mic: {active, source, device}, transcription: {provider, model, connected, language, keyConfigured, keySource}, activeRunId, pendingRuns, error, config: {autostart, delayMs, turnFlushMs, sampleRate} }`. The `partial` field is the full current turn transcript (same text streamed by `voice.transcript.delta`). |
+| POST | `/v1/voice/start` | `{ language?, agentId?, threadId?, device? }` — start listening (connects WS + mic). `device` overrides the capture source for this session (e.g. a PulseAudio/PipeWire source name or ALSA device). Returns status. |
 | POST | `/v1/voice/stop` | Stop listening and release mic/WS → `idle`. |
 | POST | `/v1/voice/pause` | Pause listening (releases mic/WS, remembers `enabled`) → `paused`. |
 | POST | `/v1/voice/resume` | Reconnect mic/WS after pause → `listening`. |
@@ -640,6 +640,7 @@ Canonical environment variables (`src/config.ts`); legacy `SKYDIVE_*` names stil
 | `OPEN_SKYDIVE_VOICE_AGENT` | `skydive` | Agent handle/id receiving voice commands |
 | `OPEN_SKYDIVE_VOICE_THREAD` | _(empty)_ | Force a specific thread id for voice commands |
 | `OPEN_SKYDIVE_MIC_CMD` | _(auto: parec → arecord)_ | Custom mic capture command (raw s16le mono PCM on stdout) |
+| `OPEN_SKYDIVE_MIC_DEVICE` | _(default source)_ | Capture device/source for parec (`--device`) or arecord (`-D`); overridable per `POST /v1/voice/start` (`device`) |
 | `OPEN_SKYDIVE_CUA_DRIVER_BIN` | `cua-driver` | cua-driver binary name/path |
 | `OPEN_SKYDIVE_CUA_WAYLAND` | `1` | Run/use cua-driver with `CUA_DRIVER_RS_ENABLE_WAYLAND=1` |
 | `OPEN_SKYDIVE_DEBUG` | _(unset)_ | Log unhandled API errors and run-hook errors |

@@ -66,6 +66,7 @@ export const CONFIG = {
   voiceTurnFlushMs: Number(env('VOICE_TURN_FLUSH_MS', '800')),
   voiceSampleRate: Number(env('VOICE_SAMPLE_RATE', '16000')),
   voiceMicCommand: env('MIC_CMD', ''),
+  voiceMicDevice: env('MIC_DEVICE', ''),
   voiceAgent: env('VOICE_AGENT', ''),
   voiceThread: env('VOICE_THREAD', ''),
 

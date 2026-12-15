@@ -22,6 +22,30 @@ Item {
   property bool settingsOpen: false
   property bool widgetHidden: false
 
+  // Boucle vocale du backend (GET /v1/voice/status + SSE /v1/events?types=voice)
+  property string voiceState: "listening"
+  property string liveTranscript: ""
+  property string voiceError: ""
+  property bool voiceControlBusy: false
+  property string voiceControlAction: ""
+
+  readonly property string liveTail: {
+    var t = String(root.liveTranscript || "").trim()
+    if (t.length <= 72) return t
+    return "\u2026" + t.slice(t.length - 71)
+  }
+
+  readonly property string pillText: {
+    if (!root.listening) return "Paused"
+    if (root.voiceError !== "") return "Micro indisponible"
+    if (root.liveTail !== "") return root.liveTail
+    if (root.voiceState === "thinking") return "En cours\u2026"
+    if (root.voiceState === "connecting") return "Connexion\u2026"
+    return "Listening"
+  }
+
+  readonly property bool pillShowsTranscript: root.listening && root.liveTail !== "" && root.voiceError === ""
+
   // Modèle de transcription : brouillon dans la fenêtre, puis enregistré.
   property string transcriptionModel: "voxtral-mini-transcribe-3"
   property string savedTranscriptionModel: "voxtral-mini-transcribe-3"
@@ -96,7 +120,14 @@ Item {
   readonly property int widgetHeight: 172
   readonly property int logoSize: 94
   readonly property int logoY: 36
-  readonly property int pillWidth: 138
+  readonly property int pillBaseWidth: 138
+  // La pastille s'élargit pendant la dictée pour laisser respirer la transcription,
+  // puis revient à sa taille validée dès que la phrase est terminée.
+  readonly property int pillWidth: {
+    if (!root.pillShowsTranscript) return root.pillBaseWidth
+    var approx = 84 + Math.round(Math.min(root.liveTail.length, 72) * 6.6)
+    return Math.max(root.pillBaseWidth, Math.min(390, approx))
+  }
   readonly property int pillHeight: 44
   readonly property int pillY: 112
 
@@ -344,6 +375,76 @@ Item {
     root.backendLoading = false
     if (root.apiError.indexOf("Backend hors ligne") !== -1) root.apiError = ""
     root.lastUpdatedLabel = root.localTimeLabel()
+    if (j.voice) root.applyVoiceStatus(j.voice)
+  }
+
+  // ------------------------------------------------------- boucle vocale live
+
+  function applyVoiceStatus(v) {
+    if (!v || typeof v !== "object") return
+    if (typeof v.state === "string") root.voiceState = v.state
+    if (v.enabled !== undefined || v.paused !== undefined) {
+      root.listening = !!v.enabled && !v.paused
+    } else if (typeof v.state === "string") {
+      root.listening = v.state === "listening" || v.state === "thinking" || v.state === "connecting"
+    }
+    root.liveTranscript = typeof v.partial === "string" ? v.partial : ""
+    root.voiceError = (typeof v.error === "string" && v.error !== "") ? v.error : ""
+    if (root.voiceError !== "" && v.state === "listening") root.voiceError = ""
+  }
+
+  function handleVoiceFrame(raw) {
+    var lines = String(raw || "").split("\n")
+    var payload = ""
+    for (var i = 0; i < lines.length; i++) {
+      var line = String(lines[i] || "")
+      if (line.indexOf("data:") === 0) payload += line.slice(5).trim()
+    }
+    if (payload === "") return
+    var ev = root.parseJsonSafe(payload)
+    if (!ev || !ev.type) return
+    root.backendOnline = true
+    var d = ev.data || {}
+    if (ev.type === "voice.state") {
+      root.voiceState = String(d.state || root.voiceState)
+      if (typeof d.partial === "string") root.liveTranscript = d.partial
+      if (d.error !== undefined && d.error !== null && String(d.error) !== "") root.voiceError = String(d.error)
+      else root.voiceError = ""
+      root.listening = d.state === "listening" || d.state === "thinking" || d.state === "connecting"
+    } else if (ev.type === "voice.transcript.delta") {
+      if (typeof d.text === "string") root.liveTranscript = d.text
+      root.voiceError = ""
+    } else if (ev.type === "voice.transcript.final") {
+      // La phrase est partie vers l'agent : la pastille affiche l'état suivant.
+      root.liveTranscript = ""
+    } else if (ev.type === "voice.result") {
+      root.liveTranscript = ""
+    } else if (ev.type === "voice.error") {
+      root.voiceError = String(d.error || "Erreur micro")
+      root.liveTranscript = ""
+    } else if (ev.type === "voice.command") {
+      root.voiceState = "thinking"
+    }
+  }
+
+  function refreshVoice() {
+    if (voiceStatusProcess.running) return
+    voiceStatusProcess.running = true
+  }
+
+  function toggleListening() {
+    if (voiceControlProcess.running) return
+    var action = root.listening ? "pause" : (root.voiceState === "paused" ? "resume" : "start")
+    root.voiceControlAction = action
+    root.voiceControlBusy = true
+    root.liveTranscript = ""
+    root.voiceError = ""
+    root.listening = action !== "pause"
+    voiceControlProcess.command = [
+      "curl", "-fsS", "--max-time", "12", "-X", "POST",
+      root.backendBase + "/v1/voice/" + action
+    ]
+    voiceControlProcess.running = true
   }
 
   function applyUsage(raw) {
@@ -524,6 +625,60 @@ Item {
     }
   }
 
+  // --- Live voice: status, control and real-time transcript (SSE) -------------
+
+  Process {
+    id: voiceStatusProcess
+    command: ["curl", "-fsS", "--max-time", "3", root.backendBase + "/v1/voice/status"]
+    stdout: StdioCollector { id: voiceStatusStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.applyVoiceStatus(root.parseJsonSafe(voiceStatusStdout.text))
+    }
+  }
+
+  Process {
+    id: voiceControlProcess
+    command: []
+    stdout: StdioCollector { id: voiceControlStdout; waitForEnd: true }
+    stderr: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      root.voiceControlBusy = false
+      if (exitCode === 0) {
+        var parsed = root.parseJsonSafe(voiceControlStdout.text)
+        if (parsed) root.applyVoiceStatus(parsed)
+        else root.refreshVoice()
+      } else {
+        root.voiceError = "Commande vocale impossible"
+        root.refreshVoice()
+      }
+    }
+  }
+
+  // Un seul flux SSE pour la pastille : transcription partielle + état de la boucle vocale.
+  Process {
+    id: voiceEventsProcess
+    command: ["curl", "-N", "-sS", "--connect-timeout", "2", root.backendBase + "/v1/events?types=voice"]
+    stdout: SplitParser {
+      splitMarker: "\n\n"
+      onRead: function(data) { root.handleVoiceFrame(data) }
+    }
+    stderr: StdioCollector { waitForEnd: true }
+    onStarted: root.refreshVoice()
+    onExited: function(exitCode) {
+      voiceEventsRestart.start()
+    }
+  }
+
+  Timer {
+    id: voiceEventsRestart
+    interval: 1500
+    repeat: false
+    onTriggered: {
+      if (!voiceEventsProcess.running) voiceEventsProcess.running = true
+    }
+  }
+
   Commons.ShellIpc {
     target: "skydive.logo"
     function toggleWidget(): void { root.toggleWidget() }
@@ -542,6 +697,8 @@ Item {
         widgetHidden: root.widgetHidden,
         settingsOpen: root.settingsOpen,
         listening: root.listening,
+        voiceState: root.voiceState,
+        liveTranscript: root.liveTranscript,
         transcriptionModel: root.transcriptionModel,
         savedTranscriptionModel: root.savedTranscriptionModel,
         backendOnline: root.backendOnline,
@@ -554,6 +711,8 @@ Item {
   Component.onCompleted: {
     ensureDirProcess.running = true
     root.refreshBackend()
+    root.refreshVoice()
+    voiceEventsProcess.running = true
   }
 
   // ------------------------------------------------------- widget flottant
@@ -636,14 +795,19 @@ Item {
           Text {
             id: label
             anchors.left: parent.left
-            anchors.leftMargin: 15
+            anchors.leftMargin: root.pillShowsTranscript ? 16 : 15
+            anchors.right: actionButton.left
+            anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: root.listening ? "Listening" : "Paused"
+            text: root.pillText
             color: "#392d40"
             font.family: "Adwaita Sans"
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
+            font.pixelSize: root.pillShowsTranscript ? 12.5 : 16
+            font.weight: root.pillShowsTranscript ? Font.Medium : Font.DemiBold
             textFormat: Text.PlainText
+            elide: Text.ElideLeft
+            wrapMode: Text.NoWrap
+            maximumLineCount: 1
           }
 
           // Un clic sur la pastille (hors bouton stop) ouvre les réglages de modèles.
@@ -714,7 +878,7 @@ Item {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.listening = !root.listening
+              onClicked: root.toggleListening()
             }
           }
         }
