@@ -1,6 +1,8 @@
 # Open-Skydive Backend API
 
-Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON), event types, the live voice loop, computer-use tools, and Mistral Voxtral transcription. The machine-readable schema is always available at `GET /openapi.json` (generated from the live route table).
+Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON), event types, the live voice loop, Omarchy/computer-use tools, and Mistral Voxtral transcription. The machine-readable schema is always available at `GET /openapi.json` (generated from the live route table).
+
+> New to the project? Read the end-to-end guide first: [`GUIDE.md`](GUIDE.md) (voice → Mistral Large 4 → Omarchy commands + computer use).
 
 - **Base URL (default):** `http://127.0.0.1:4517`
 - **Auth:** none by default (loopback only). If `OPEN_SKYDIVE_API_KEY` is set, every `/v1/*` request needs `Authorization: Bearer <key>` or `X-API-Key: <key>`. `GET /health` and `GET /openapi.json` stay public.

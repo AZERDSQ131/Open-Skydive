@@ -55,9 +55,15 @@ npm start
 
 If the backend is unreachable, the header chip reads `Backend hors ligne`, KPI values show `—`, and saving a new Mistral key is blocked with an explicit message. The model draft can still be chosen and saved locally.
 
+### Voice, Omarchy and computer use
+
+The HUD is the voice surface of the backend. When you stop speaking, the final transcript is sent to **Mistral Large 4**, which can execute **Omarchy CLI commands** (volume, brightness, Wi-Fi, Bluetooth, theme, screenshots/OCR, notifications, windows, power, packages…), use **computer-use** (screen, mouse, keyboard, apps), or run shell commands — see [`docs/GUIDE.md`](../docs/GUIDE.md). The pill shows the live partial transcript (SSE `voice.transcript.delta`), then `En cours…` while the agent acts, and returns to `Listening`.
+
 | UI block | Backend endpoint |
 |---|---|
 | Status chip, counts, transcription catalog, key source | `GET /v1/status` |
+| Live transcript + voice state (SSE) | `GET /v1/events?types=voice` (`voice.transcript.delta`, `voice.state`, `voice.transcript.final`, `voice.result`) |
+| Voice status / pause / resume / start | `GET /v1/voice/status`, `POST /v1/voice/pause`, `POST /v1/voice/resume`, `POST /v1/voice/start` |
 | KPI tiles + 7-day activity chart | `GET /v1/usage?days=7` |
 | Audio call count/latency, RSS memory | `GET /v1/metrics` |
 | Vault key presence (`MISTRAL_API_KEY`) | `GET /v1/secrets` |

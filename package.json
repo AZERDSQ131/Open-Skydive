@@ -1,9 +1,9 @@
 {
   "name": "open-skydive-backend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Open-Skydive — open-source, local-first computer-use agent backend with pluggable harnesses (OpenCode, mock), git-versioned agent workspaces, memory, routines, streaming events, and voice transcription. Zero runtime dependencies. Node >= 24.",
+  "description": "Open-Skydive — local-first voice + computer-use agent backend on Mistral Large 4 (Omarchy CLI, cua-driver), git-versioned workspaces, memory, routines and streaming events. Zero runtime dependencies, Node >= 24.",
   "engines": {
     "node": ">=24"
   },

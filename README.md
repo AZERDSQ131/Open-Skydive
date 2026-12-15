@@ -89,6 +89,8 @@ open-skydive-logo.png      1024 x 1024 transparent export
 
 ## Quick start
 
+> New here? [`docs/README.md`](docs/README.md) is the documentation index; [`docs/GUIDE.md`](docs/GUIDE.md) explains the full voice → Mistral Large 4 → Omarchy + computer-use loop.
+
 Requirements: **Node.js 24+** (uses `node:sqlite`, native TypeScript type stripping, `AbortSignal.any`), `git`, a **Mistral API key**, and optionally `cua-driver` (computer-use), `grim`/`hyprctl`/`wtype` (Hyprland fallbacks) and `parec` or `arecord` (microphone capture). No npm dependencies.
 
 ```bash
@@ -319,9 +321,11 @@ See [`hud/README.md`](hud/README.md) for backend endpoints, controls, settings s
 
 ## Documentation
 
-- [`docs/API.md`](docs/API.md) — REST API, streaming, live voice, computer-use tools, transcription and event reference.
+- [`docs/README.md`](docs/README.md) — documentation index (start here).
+- [`docs/GUIDE.md`](docs/GUIDE.md) — the complete voice → Mistral Large 4 → Omarchy CLI + computer-use guide: setup, turn detection, agent loop, tools, security, configuration, troubleshooting, tests.
+- [`docs/API.md`](docs/API.md) — REST API, streaming, live voice, computer-use and Omarchy tools, transcription and event reference.
 - [`docs/computer-use-python.md`](docs/computer-use-python.md) — research on computer use in Python and a universal architecture (Linux / macOS / Windows / browser): ecosystem state, model APIs, security, and integration paths for Open-Skydive.
-- [`hud/README.md`](hud/README.md) — floating HUD, Listening pill, dashboard, backend wiring, shortcuts and IPC.
+- [`hud/README.md`](hud/README.md) — floating HUD, live Listening pill, dashboard, backend wiring, shortcuts and IPC.
 
 ## Security
 
