@@ -9,7 +9,7 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 - **Fixed logo + live "Listening" pill** at the top center of **one** screen only — the primary/first screen (`eDP-1` here), never duplicated on the internal + external displays. Set `OPEN_SKYDIVE_HUD_SCREEN=DP-1` (output name) in the shell environment to choose another screen.
   - Logo in front, frosted warm-beige pill behind it.
   - Warm/neutral palette everywhere — no blue — including the pill and the dashboard.
-  - **Live transcription:** while listening, the pill displays what you are saying in real time (partial Voxtral transcript from the backend SSE stream). Its container width follows the measured transcript width **live** (from 138 px up to a 340 px cap, measured with `TextMetrics` using the label font); with nothing spoken it shows `Listening`; after you stop speaking, the final phrase stays visible while Mistral Large 4 executes the command (no `Listening → transcript → En cours…` flicker), then the pill returns to `Listening`. When the transcript exceeds the cap, the label elides from the left so the end stays readable with a leading ellipsis (`… fin du texte`).
+  - **Live transcription:** while listening, the pill shows the live Voxtral transcript from the backend SSE stream. The pill width follows the text **live** (138 px minimum, 340 px maximum, measured with `TextMetrics` in the label font). If the text is longer than 340 px, the label keeps the end of the text and adds a leading ellipsis: `… last words`. With nothing spoken it shows `Listening`; after you stop speaking, the final phrase stays visible while Mistral Large 4 works, then the pill returns to `Listening`.
   - The pill listens to `GET /v1/events?types=voice,annotations` (`voice.state`, `voice.transcript.delta`, `voice.transcript.final`, `voice.result`, `voice.error`, `annotations.updated`) and reconnects automatically if the backend restarts.
   - Black 28 × 28 px stop button with a 10 × 10 px off-white square centered pixel-perfectly at `(9, 9)`.
   - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Pausing really stops: the backend releases the mic + realtime WebSocket and interrupts the active voice run plus cancels queued utterances. Nothing moves or closes. A new spoken command automatically replaces the task in progress.
@@ -21,7 +21,7 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 - The plugin draws the backend's `GET /v1/annotations` (and `annotations.updated` SSE events) as **arrows and text** on top of every monitor while annotations exist: a full-screen transparent layer-shell surface per output, with an empty input mask (`mask: Region { width: 0; height: 0 }`) and no keyboard focus, so it is completely **click-through** and never steals input.
 - Coordinates are the `computer_snapshot` logical desktop space (multi-monitor bounding box). The HUD converts them using `snapshotOriginX/Y` (min screen x/y across `Quickshell.screens`) minus each screen's logic origin, so arrows/text land on the right monitor even when outputs are stacked or have negative coordinates.
 - Style: bold orange `#ff5a36` fill with a white outline for contrast on any wallpaper (color/size/width overridable by the tool); text supports multiple lines. Annotations persist until the agent calls `computer_annotate {action:"clear"}` / `DELETE /v1/annotations`, or a `ttl_ms` expires.
-- Example: `curl -X POST http://127.0.0.1:4517/v1/annotations -H 'content-type: application/json' -d '{"shapes":[{"kind":"arrow","from_x":200,"from_y":260,"to_x":700,"to_y":460},{"kind":"text","x":740,"y":430,"text":"Clique ici"}]}'` then `curl -X DELETE http://127.0.0.1:4517/v1/annotations`.
+- Example: `curl -X POST http://127.0.0.1:4517/v1/annotations -H 'content-type: application/json' -d '{"shapes":[{"kind":"arrow","from_x":200,"from_y":260,"to_x":700,"to_y":460},{"kind":"text","x":740,"y":430,"text":"Click here"}]}'` then `curl -X DELETE http://127.0.0.1:4517/v1/annotations`.
 
 ### Mini dashboard (`Tableau de bord`)
 
@@ -112,8 +112,8 @@ The installer only adds `{ "id": "skydive.logo" }` to `plugins` in `~/.config/om
 Optional Hyprland shortcuts in `~/.config/hypr/bindings.lua` (then `hyprctl reload`):
 
 ```lua
-o.bind("SUPER + SHIFT + ALT + S", "Skydive : afficher/masquer le widget", "omarchy-shell skydive.logo toggleWidget")
-o.bind("SUPER + SHIFT + ALT + O", "Skydive : ouvrir les modèles", "omarchy-shell skydive.logo openSettings")
+o.bind("SUPER + SHIFT + ALT + S", "Skydive: show/hide widget", "omarchy-shell skydive.logo toggleWidget")
+o.bind("SUPER + SHIFT + ALT + O", "Skydive: open settings", "omarchy-shell skydive.logo openSettings")
 ```
 
 These chords were unused before adding them in this setup.

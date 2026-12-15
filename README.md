@@ -32,6 +32,15 @@ OpenAI's Skydive is built around a fast, always-on computer-use loop with voice,
 - **Runs unattended** — cron, interval, and one-shot routines with timezone support, boot recovery, and per-firing tracking.
 - **Local-first and private** — single SQLite database (`node:sqlite`), data under `~/.open-skydive/`, zero runtime dependencies, no telemetry.
 
+## How it behaves now (simple English)
+
+- **Live captions:** while you speak, the Listening pill shows the live transcript. The pill width follows the text live (138 px minimum, 340 px maximum). If the text is longer than 340 px, it shows the end of the text with a leading ellipsis: `… last words`. After you stop speaking, the final phrase stays visible while the agent works, then the pill goes back to `Listening`.
+- **New command wins:** if you give a new voice command while the agent is working, the backend stops the old task (including running shell/Omarchy/wait tools), cancels waiting voice commands, and starts the new command. Typed chat messages still queue normally.
+- **Pause really stops:** pause turns off the microphone, closes the realtime transcription connection, stops the active voice task, and cancels waiting voice commands.
+- **One HUD:** the logo and pill appear on one screen only (the first/primary screen). Set `OPEN_SKYDIVE_HUD_SCREEN=DP-1` (or `eDP-1`) to choose another screen.
+- **Screen drawing:** the agent can draw arrows and write text on every monitor with `computer_annotate`. The overlay lets mouse clicks pass through. The agent (or a frontend) erases marks with `action: "clear"`, `DELETE /v1/annotations`, or a `ttl_ms` timeout. REST and SSE: `/v1/annotations` and `annotations.updated`.
+- **Black cursor:** computer-use actions use the black arrow theme (`com.open-skydive.cursor.black`) with no colored halo and re-apply it before cursor actions.
+
 ## Repository layout
 
 ```

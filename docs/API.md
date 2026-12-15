@@ -12,6 +12,8 @@ Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON)
 - **IDs:** `agt_` agent, `thr_` thread, `msg_` message, `run_` run, `rtn_` routine, `fir_` routine firing. All timestamps are Unix epoch **milliseconds**.
 - **Errors:** non-2xx responses use `{ "error": "human readable message", "code": "machine_code", "details"?: ... }`. Common codes: `bad_request` (400), `invalid_json` (400), `unauthorized` (401), `not_found` (404), `agent_not_found`, `thread_not_found`, `method_not_allowed` (405), `conflict` (409), `payload_too_large` (413), `internal_error` (500), `transcription_not_configured` (503), `mistral_error` / `mistral_unreachable` (502/429).
 
+**Simple overview:** live voice captions stream on `/v1/events?types=voice`; the HUD pill width follows the caption text (138–340 px, leading `…` when longer). A new voice utterance preempts the active voice task and cancels waiting voice tasks. Screen annotations use `/v1/annotations` and `annotations.updated`; the overlay is click-through on every monitor. The full reference follows.
+
 ---
 
 ## 1. Typical frontend flow

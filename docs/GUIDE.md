@@ -2,6 +2,15 @@
 
 This guide describes the full runtime loop: **you speak → the backend transcribes live → when you stop speaking the utterance is sent to Mistral Large 4 → the agent acts with Omarchy CLI commands and computer-use tools → it reports back**. It complements the endpoint-level reference in [`API.md`](API.md) and the research/architecture report in [`computer-use-python.md`](computer-use-python.md).
 
+## At a glance (simple English)
+
+- **Live transcript:** captions update while you speak. The pill grows and shrinks with the text (138 px minimum, 340 px maximum) and shows `… last words` when the text is too long.
+- **Tasks finish, new commands replace old ones:** the agent has up to 32 model/tool steps by default. A new voice utterance interrupts the current task and cancels waiting voice tasks. `shell`, `omarchy` and `computer_wait` stop quickly on interrupt.
+- **Pause:** stops the microphone, realtime WebSocket, active voice task and waiting voice tasks.
+- **HUD placement:** one HUD only, on the primary screen by default (`OPEN_SKYDIVE_HUD_SCREEN` selects an output name).
+- **Screen annotations:** `computer_annotate` draws arrows/text on all monitors and can clear them. Also exposed as `/v1/annotations` REST endpoints and `annotations.updated` SSE events. The overlay is click-through.
+- **Black cursor:** the bundled black agent cursor is installed and re-selected before cursor actions (no colored halo).
+
 ```
 🎙 microphone (parec / arecord, 16 kHz mono PCM)
   └─▶ Mistral Voxtral Realtime (WebSocket, turn detection)
