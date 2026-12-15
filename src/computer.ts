@@ -60,12 +60,17 @@ function run(cmd: string, args: string[], opts: { timeoutMs?: number; env?: Reco
   });
 }
 
+const CURSOR_THEME_ID = 'com.open-skydive.cursor.black';
+const CURSOR_THEME_ARTIFACT = join(import.meta.dirname, '..', 'assets', 'cursor-themes', 'open-skydive-black.cua-theme');
+
 export class ComputerDriver {
   private session = 'open-skydive';
   private daemonChild: ChildProcess | null = null;
   private cuaCheckedAt = 0;
   private cuaInstalled: boolean | null = null;
   private cuaReady = false;
+  private cursorThemeChecked = false;
+  private cursorThemeInstalled = false;
   private lastError = '';
   private lastScreen: { width: number; height: number } | null = null;
   private isHyprland = false;
@@ -125,6 +130,8 @@ export class ComputerDriver {
       return false;
     }
     if (!st.running) {
+      this.cursorThemeChecked = false;
+      this.cursorThemeInstalled = false;
       try {
         const child = spawn(CONFIG.cuaDriverBin, ['serve'], {
           stdio: 'ignore',
@@ -153,6 +160,8 @@ export class ComputerDriver {
       const hyprCount = Array.isArray(hypr) ? hypr.length : 0;
       if (cuaCount === 0 && hyprCount > 0) {
         // Restart daemon with native Wayland enabled.
+        this.cursorThemeChecked = false;
+        this.cursorThemeInstalled = false;
         await run(CONFIG.cuaDriverBin, ['stop'], { timeoutMs: 3000 }).catch(() => {});
         await sleep(300);
         try {
@@ -174,10 +183,53 @@ export class ComputerDriver {
     const probe2 = await this.callCua('list_windows', { session: this.session }, 5000);
     this.cuaReady = probe2.ok;
     if (!probe2.ok) this.lastError = probe2.error || 'cua-driver call failed';
+    if (this.cuaReady) await this.ensureCursorTheme();
     return this.cuaReady;
   }
 
+  /** Install (once) the black Open-Skydive agent cursor theme and disable the colored halo. */
+  private async ensureCursorTheme(): Promise<void> {
+    if (this.cursorThemeChecked) return;
+    this.cursorThemeChecked = true;
+    try {
+      const list = await run(CONFIG.cuaDriverBin, ['cursor-theme', 'list', '--json'], { timeoutMs: 4000 });
+      let installed: string[] = [];
+      try {
+        const parsed = JSON.parse(list.stdout || '[]');
+        installed = Array.isArray(parsed) ? parsed.map(String) : [];
+      } catch {}
+      if (!installed.includes(CURSOR_THEME_ID)) {
+        if (!existsSync(CURSOR_THEME_ARTIFACT)) return;
+        await run(CONFIG.cuaDriverBin, ['cursor-theme', 'install', CURSOR_THEME_ARTIFACT], { timeoutMs: 8000 });
+      }
+      // The host-drawn halo is tinted with the session color; disable it for a clean black arrow.
+      await run(CONFIG.cuaDriverBin, ['config', 'set', 'cursor.halo', 'off'], { timeoutMs: 3000 });
+      this.cursorThemeInstalled = true;
+      await this.cuaCallRaw('set_agent_cursor_theme', { theme_id: CURSOR_THEME_ID, reduced_motion: 'auto' }, 5000);
+      await this.cuaCallRaw('set_agent_cursor_enabled', { enabled: true }, 5000);
+    } catch {
+      // Keep the default cursor rather than blocking computer use.
+    }
+  }
+
+  /**
+   * Select the black cursor for the active cua-driver session before an action.
+   * cua-driver stores the theme per session and drops it when a session idles out
+   * (5 min TTL) and is revived, so it must be re-applied rather than set once.
+   */
+  private async selectCursorTheme(): Promise<void> {
+    if (!this.cursorThemeInstalled) return;
+    await this.cuaCallRaw('set_agent_cursor_theme', { theme_id: CURSOR_THEME_ID, reduced_motion: 'auto' }, 5000);
+  }
+
   private async callCua(tool: string, args: Record<string, any>, timeoutMs = 20000): Promise<CuaResult> {
+    if (tool !== 'set_agent_cursor_theme' && tool !== 'set_agent_cursor_enabled' && tool !== 'set_agent_cursor_motion') {
+      await this.selectCursorTheme();
+    }
+    return this.cuaCallRaw(tool, args, timeoutMs);
+  }
+
+  private async cuaCallRaw(tool: string, args: Record<string, any>, timeoutMs = 20000): Promise<CuaResult> {
     const payload = JSON.stringify({ session: this.session, ...args });
     const r = await run(CONFIG.cuaDriverBin, ['call', tool, payload], {
       timeoutMs,

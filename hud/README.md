@@ -9,10 +9,10 @@ A compact Omarchy Shell plugin (`skydive.logo`) that puts the Skydive mark at th
 - **Fixed logo + live "Listening" pill** at the top center of the screen.
   - Logo in front, frosted warm-beige pill behind it.
   - Warm/neutral palette everywhere — no blue — including the pill and the dashboard.
-  - **Live transcription:** while listening, the pill displays what you are saying in real time (partial Voxtral transcript from the backend SSE stream), elided from the left and slightly widened so the latest words stay readable. With nothing spoken it shows `Listening`, then `En cours…` while the agent executes the command.
+  - **Live transcription:** while listening, the pill displays what you are saying in real time (partial Voxtral transcript from the backend SSE stream), elided from the left and slightly widened so the latest words stay readable. With nothing spoken it shows `Listening`; after you stop speaking, the final phrase stays visible while Mistral Large 4 executes the command (no `Listening → transcript → En cours…` flicker), then the pill returns to `Listening`.
   - The pill listens to `GET /v1/events?types=voice` (`voice.state`, `voice.transcript.delta`, `voice.transcript.final`, `voice.result`, `voice.error`) and reconnects automatically if the backend restarts.
   - Black 28 × 28 px stop button with a 10 × 10 px off-white square centered pixel-perfectly at `(9, 9)`.
-  - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Nothing moves or closes.
+  - Clicking stop pauses/resumes the **backend voice loop** (`POST /v1/voice/pause` / `/v1/voice/resume`) and toggles **Listening ↔ Paused** (black circular play icon when paused). Pausing really stops: the backend releases the mic + realtime WebSocket and interrupts the active voice run plus cancels queued utterances. Nothing moves or closes.
   - Only the pill's rounded rectangle takes pointer input; the logo and the rest of the strip are click-through.
   - Clicking the pill (outside the stop button) opens the dashboard.
 
@@ -57,7 +57,7 @@ If the backend is unreachable, the header chip reads `Backend hors ligne`, KPI v
 
 ### Voice, Omarchy and computer use
 
-The HUD is the voice surface of the backend. When you stop speaking, the final transcript is sent to **Mistral Large 4**, which can execute **Omarchy CLI commands** (volume, brightness, Wi-Fi, Bluetooth, theme, screenshots/OCR, notifications, windows, power, packages…), use **computer-use** (screen, mouse, keyboard, apps), or run shell commands — see [`docs/GUIDE.md`](../docs/GUIDE.md). The pill shows the live partial transcript (SSE `voice.transcript.delta`), then `En cours…` while the agent acts, and returns to `Listening`.
+The HUD is the voice surface of the backend. When you stop speaking, the final transcript is sent to **Mistral Large 4**, which can execute **Omarchy CLI commands** (volume, brightness, Wi-Fi, Bluetooth, theme, screenshots/OCR, notifications, windows, power, packages…), use **computer-use** (screen, mouse, keyboard, apps), or run shell commands — see [`docs/GUIDE.md`](../docs/GUIDE.md). The pill shows the live partial transcript (SSE `voice.transcript.delta`), keeps the final phrase visible while the agent acts, and returns to `Listening`.
 
 | UI block | Backend endpoint |
 |---|---|

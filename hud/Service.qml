@@ -385,7 +385,10 @@ Item {
     } else if (typeof v.state === "string") {
       root.listening = v.state === "listening" || v.state === "thinking" || v.state === "connecting"
     }
-    root.liveTranscript = typeof v.partial === "string" ? v.partial : ""
+    // Keep the last spoken phrase visible while the agent is working ("thinking");
+    // only clear when the loop is back to listening/idle/paused or a new capture starts.
+    if (typeof v.partial === "string" && v.partial !== "") root.liveTranscript = v.partial
+    else if (v.state === "listening" || v.state === "connecting" || v.state === "idle" || v.state === "paused" || v.state === "error") root.liveTranscript = ""
     root.voiceError = (typeof v.error === "string" && v.error !== "") ? v.error : ""
     if (root.voiceError !== "" && v.state === "listening") root.voiceError = ""
   }
@@ -404,7 +407,8 @@ Item {
     var d = ev.data || {}
     if (ev.type === "voice.state") {
       root.voiceState = String(d.state || root.voiceState)
-      if (typeof d.partial === "string") root.liveTranscript = d.partial
+      if (typeof d.partial === "string" && d.partial !== "") root.liveTranscript = d.partial
+      else if (d.state === "listening" || d.state === "connecting" || d.state === "idle" || d.state === "paused" || d.state === "error") root.liveTranscript = ""
       if (d.error !== undefined && d.error !== null && String(d.error) !== "") root.voiceError = String(d.error)
       else root.voiceError = ""
       root.listening = d.state === "listening" || d.state === "thinking" || d.state === "connecting"
@@ -412,10 +416,11 @@ Item {
       if (typeof d.text === "string") root.liveTranscript = d.text
       root.voiceError = ""
     } else if (ev.type === "voice.transcript.final") {
-      // La phrase est partie vers l'agent : la pastille affiche l'état suivant.
-      root.liveTranscript = ""
+      // Keep the final phrase visible while Mistral Large 4 executes the command.
+      if (typeof d.text === "string" && d.text !== "") root.liveTranscript = d.text
     } else if (ev.type === "voice.result") {
-      root.liveTranscript = ""
+      // Don't clear here: the following voice.state (listening/idle/paused) clears it,
+      // avoiding a one-frame flash of "En cours…" after the result.
     } else if (ev.type === "voice.error") {
       root.voiceError = String(d.error || "Erreur micro")
       root.liveTranscript = ""
@@ -687,6 +692,9 @@ Item {
     function selectTranscriptionModel(id: string): void { root.selectTranscriptionModel(id) }
     function saveSettings(): void { root.saveSettings() }
     function refreshBackend(): void { root.refreshBackend() }
+    function toggleListening(): void { root.toggleListening() }
+    function pauseVoice(): void { if (root.listening) root.toggleListening() }
+    function resumeVoice(): void { if (!root.listening) root.toggleListening() }
     function saveApiKey(key: string): void { root.keyInput = String(key || ""); root.saveAll() }
     function removeVaultKey(): void { root.removeVaultKey() }
     function status(): string {

@@ -224,8 +224,8 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 |---|---|---|
 | GET | `/v1/voice/status` | `{ state, enabled, paused, listening, partial, lastFinal, threadId, agentId, mic: {active, source, device}, transcription: {provider, model, connected, language, keyConfigured, keySource}, activeRunId, pendingRuns, error, config: {autostart, delayMs, turnFlushMs, sampleRate} }`. The `partial` field is the full current turn transcript (same text streamed by `voice.transcript.delta`). |
 | POST | `/v1/voice/start` | `{ language?, agentId?, threadId?, device? }` — start listening (connects WS + mic). `device` overrides the capture source for this session (e.g. a PulseAudio/PipeWire source name or ALSA device). Returns status. |
-| POST | `/v1/voice/stop` | Stop listening and release mic/WS → `idle`. |
-| POST | `/v1/voice/pause` | Pause listening (releases mic/WS, remembers `enabled`) → `paused`. |
+| POST | `/v1/voice/stop` | Stop listening, release mic/WS and interrupt active/queued voice runs → `idle`. |
+| POST | `/v1/voice/pause` | Pause listening: releases mic/WS, interrupts the active voice run and cancels queued runs, remembers `enabled` → `paused`. |
 | POST | `/v1/voice/resume` | Reconnect mic/WS after pause → `listening`. |
 | POST | `/v1/voice/say` | `{ text* }` — inject a final transcript/typed command into the voice pipeline without a microphone (updates `lastFinal`, emits `voice.transcript.final`, dispatches to the agent). |
 
@@ -240,7 +240,7 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 | `voice.result` | `{ runId, threadId, status, text, error, ts }` — agent finished replying. |
 | `voice.error` | `{ error }` — key missing, mic failure, WS error (state may become `error`). |
 
-The agent's actions/replies also emit `thread.text.delta`, `thread.reasoning.delta`, `thread.tool.started`, `thread.tool.completed`, `thread.run.completed`, etc. on the same global stream.
+The agent's actions/replies also emit `thread.text.delta`, `thread.reasoning.delta`, `thread.tool.started`, `thread.tool.completed`, `thread.run.completed`, etc. on the same global stream. `voice.transcript.final` is followed immediately by `voice.state: "thinking"` (before the run is submitted) and `voice.result` is followed by `voice.state: "listening"` once the queue drains, so clients can keep the final transcript visible without a `listening` flash.
 
 ---
 

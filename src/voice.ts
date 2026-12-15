@@ -8,7 +8,7 @@ import { dbGet } from './db.ts';
 import { publishGlobal } from './events.ts';
 import { findAgentRow, createAgent } from './agents.ts';
 import { createThread } from './threads.ts';
-import { getActiveRunForThread, registerRunHook, submitUserMessage } from './turns.ts';
+import { cancelQueuedRuns, getActiveRunForThread, interruptThread, registerRunHook, submitUserMessage } from './turns.ts';
 import { resolveMistralKey } from './mistral_api.ts';
 import { WsClient } from './ws.ts';
 import { errorMessage, newId, now, sleep } from './util.ts';
@@ -294,6 +294,7 @@ class VoiceService {
   private lastFinal: Record<string, any> | null = null;
   private pendingRuns = 0;
   private activeRunId: string | null = null;
+  private controlEpoch = 0;
   private startedAt: number | null = null;
   private sessionModel = '';
   private connecting = false;
@@ -523,6 +524,9 @@ class VoiceService {
           this.partial = '';
           this.lastFinal = { text, ts: now(), threadId: this.threadId };
           publishGlobal('voice.transcript.final', { text, threadId: this.threadId, agentId: this.agentId, ts: now() });
+          // Enter "thinking" before submitting so status polls cannot flash "listening" (and clear
+          // the transcript in the HUD) while the utterance is being queued.
+          if (this.wanted && !this.paused) this.setState('thinking');
           void this.dispatch(text);
         },
         onError: (err) => {
@@ -586,23 +590,40 @@ class VoiceService {
     return this.status();
   }
 
+  /** Stop the agent work started by voice (active run + queued utterances). */
+  private async stopAgentWork(reason: string): Promise<void> {
+    if (!this.threadId) return;
+    const threadId = this.threadId;
+    try {
+      cancelQueuedRuns(threadId, reason);
+    } catch {}
+    try {
+      await interruptThread(threadId);
+    } catch {}
+  }
+
   async stop(): Promise<Record<string, any>> {
+    this.controlEpoch++;
     this.wanted = false;
     this.paused = false;
     this.teardown();
     this.partial = '';
     this.stopMic();
     this.setState('idle');
+    await this.stopAgentWork('Cancelled because voice was stopped');
     return this.status();
   }
 
   async pause(): Promise<Record<string, any>> {
     if (!this.wanted) return this.status();
+    this.controlEpoch++;
+    // Mark paused first so run completion hooks do not flip the state back to listening.
     this.paused = true;
     this.teardown();
     this.partial = '';
     this.stopMic();
     this.setState('paused');
+    await this.stopAgentWork('Cancelled because voice was paused');
     return this.status();
   }
 
@@ -614,15 +635,20 @@ class VoiceService {
   }
 
   async restart(opts: { language?: string; agentId?: string; threadId?: string; device?: string } = {}): Promise<Record<string, any>> {
+    this.controlEpoch++;
     this.teardown();
     this.wanted = false;
     this.paused = false;
     return this.start(opts);
   }
 
-  private async dispatch(text: string): Promise<void> {
+  private async dispatch(text: string, opts: { allowWhenIdle?: boolean } = {}): Promise<void> {
+    if (this.paused) return;
+    if (!opts.allowWhenIdle && !this.wanted) return;
+    const epoch = this.controlEpoch;
     try {
       await this.ensureTarget();
+      if (this.paused || this.controlEpoch !== epoch || (!opts.allowWhenIdle && !this.wanted)) return;
       const threadId = this.threadId;
       this.pendingRuns++;
       const result = await submitUserMessage(threadId, {
@@ -630,6 +656,16 @@ class VoiceService {
         source: 'voice',
         metadata: { voice: true },
       });
+      // A pause/stop may have raced with submission: cancel the freshly created run instead of
+      // letting the agent keep operating the computer after the user paused.
+      if (this.paused || this.controlEpoch !== epoch) {
+        try {
+          cancelQueuedRuns(threadId, 'Cancelled because voice was paused');
+          await interruptThread(threadId);
+        } catch {}
+        this.pendingRuns = Math.max(0, this.pendingRuns - 1);
+        return;
+      }
       this.activeRunId = result.runId;
       if (this.lastFinal) this.lastFinal = { ...this.lastFinal, runId: result.runId };
       publishGlobal('voice.command', { text, threadId, agentId: this.agentId, runId: result.runId, queued: result.queued, ts: now() });
@@ -669,7 +705,7 @@ class VoiceService {
     await this.ensureTarget();
     this.lastFinal = { text: clean, ts: now(), threadId: this.threadId };
     publishGlobal('voice.transcript.final', { text: clean, threadId: this.threadId, agentId: this.agentId, ts: now(), manual: true });
-    await this.dispatch(clean);
+    await this.dispatch(clean, { allowWhenIdle: true });
     return this.status();
   }
 

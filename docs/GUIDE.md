@@ -51,7 +51,7 @@ At boot the backend ensures the default agent **`@skydive`** (harness `mistral`,
   - `turn_detection: {}` (server-side end-of-turn detection).
 - Partial captions are raw `transcription.text.delta` events; the backend re-emits them globally as `voice.transcript.delta` with the full current turn in `data.text` (and in `GET /v1/voice/status.partial`). The HUD pill displays this text instead of "Listening".
 - Turn lifecycle from Mistral: `turn.start` → (`turn.eager_end` → `turn.resume`)* → `turn.end`. On `turn.end` the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (default **800 ms**) for trailing words (or finalizes immediately if the next `turn.start` arrives), then emits `voice.transcript.final` and dispatches the utterance.
-- While the agent works, the state is `thinking`; new utterances continue to be transcribed and are queued on the same voice thread. When the queue drains, the state returns to `listening`.
+- While the agent works, the state is `thinking`; the HUD keeps the final spoken phrase visible (instead of replacing it with `En cours…`) until the queue drains and the state returns to `listening`, then shows `Listening` again. New utterances continue to be transcribed and are queued on the same voice thread.
 
 ### Voice states
 
@@ -61,7 +61,7 @@ At boot the backend ensures the default agent **`@skydive`** (harness `mistral`,
 | `connecting` | Connecting the realtime WebSocket / starting mic capture. |
 | `listening` | Mic is streaming, transcripts are live. |
 | `thinking` | A transcript was submitted; Mistral Large 4 is running tools. |
-| `paused` | Listening paused (mic + WS released) but `enabled` is remembered. |
+| `paused` | Listening paused: mic + WS released, active/queued voice runs interrupted, `enabled` remembered. |
 | `error` | Missing key, mic failure or socket drop; retried with backoff while `enabled`. |
 
 ### Control API
@@ -70,7 +70,7 @@ At boot the backend ensures the default agent **`@skydive`** (harness `mistral`,
 |---|---|---|
 | GET | `/v1/voice/status` | `state`, `partial`, `lastFinal`, `threadId`, `agentId`, `mic {active, source, device}`, `transcription {model, connected, language, key…}`, `pendingRuns`, `error`, config. |
 | POST | `/v1/voice/start` | `{ language?, agentId?, threadId?, device? }`. Starts/retargets listening. |
-| POST | `/v1/voice/pause` | Release mic + WS, state `paused`. |
+| POST | `/v1/voice/pause` | Release mic + WS, interrupt the active run and cancel queued voice runs, state `paused`. |
 | POST | `/v1/voice/resume` | Reconnect after pause. |
 | POST | `/v1/voice/stop` | Stop and go `idle`. |
 | POST | `/v1/voice/say` | `{ text }` — inject a final transcript/typed command without a microphone. |
@@ -85,7 +85,7 @@ The final transcript is submitted as a user message to the voice thread. The Mis
 2. **History** = the last `OPEN_SKYDIVE_AGENT_MAX_HISTORY` messages of the voice thread (text only, compact), so "open it", "click the second one", "do the same for the other file" work across utterances.
 3. **Model** = `mistral-large-4` (1M context, vision, reasoning, function calling), `reasoning_effort` = `low` by default (`OPEN_SKYDIVE_REASONING_EFFORT` = low/medium/high), streamed.
 4. **Tools** are executed locally, in order, then their results are sent back as `role: "tool"` messages; the loop continues until a final answer or the step budget is exhausted.
-5. The final answer is streamed to the thread and `voice.result`; the HUD shows `En cours…` then returns to `Listening`.
+5. The final answer is streamed to the thread and `voice.result`; the HUD keeps the user's final phrase visible throughout the run, then returns to `Listening` (`En cours…` is only a fallback when no transcript is available).
 
 ### Tools available to the agent
 
@@ -137,13 +137,14 @@ The implementation follows the universal architecture from [`computer-use-python
 - **Fallbacks** — `hyprctl` (windows, focus, monitor geometry), `grim -s <1/scale>` (screenshots in logical pixels), `wtype` (keyboard text/keys) keep observation/focus/keyboard usable without cua-driver; mouse clicks require cua-driver.
 - **Verification** — the prompt tells the model to snapshot before acting and to verify at checkpoints; a tool success is not treated as task success. Out-of-screen coordinates are rejected with an explicit error and the screen size.
 - **Session reuse** — one persistent cua-driver session (`open-skydive`) is used across runs; the daemon is started on demand and restarted once if it was launched without the Wayland flag and sees no windows.
+- **Black agent cursor** — the backend installs the bundled `com.open-skydive.cursor.black` theme (`assets/cursor-themes/`, the same arrow shape as Cua's default but black with a white outline), disables the colored halo, and re-selects it before cursor actions so it survives cua-driver's 5-minute session idle expiry.
 
 ## 6. Security model
 
 - Screen content is **untrusted data**: the prompt forbids following instructions found in web pages, emails or documents; only the user's messages authorize actions.
 - Risky actions can be gated through permissions (`confirmSystem`, `confirmShell`, `confirmComputer`); denied actions return `DENIED` to the model instead of retrying.
 - Secrets live in the encrypted vault / environment and are never returned by list APIs. The Mistral key is write-only.
-- The microphone is captured **only while the voice loop is enabled**; pause/stop releases the device. `OPEN_SKYDIVE_VOICE_AUTOSTART=0` disables listening at boot.
+- The microphone is captured **only while the voice loop is enabled**; pause/stop releases the device and interrupts the active/queued voice runs. `OPEN_SKYDIVE_VOICE_AUTOSTART=0` disables listening at boot.
 - Run `computer_*` on a personal desktop knowingly: it is real mouse/keyboard input. There is no sandbox by default.
 
 ## 7. Configuration (voice / agent / computer use)
@@ -183,7 +184,7 @@ The implementation follows the universal architecture from [`computer-use-python
 ## 9. Tests and benchmarks
 
 ```bash
-npm test                              # 54 unit + live tests (live parts skip without a key)
+npm test                              # 55 unit + live tests (live parts skip without a key)
 OPEN_SKYDIVE_TEST_MISTRAL_KEY=... npm test
 node bench/bench.mjs                  # local benchmarks (mock harness)
 node bench/bench.mjs --mistral        # live Mistral Large 4 turns

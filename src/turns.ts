@@ -824,6 +824,46 @@ function startNextQueued(threadId: string): void {
 // Interrupt + permission replies
 // ---------------------------------------------------------------------------
 
+/** Cancel runs that are still queued on a thread (e.g. when voice listening is paused). */
+export function cancelQueuedRuns(threadId: string, reason = 'Cancelled by user'): number {
+  const queued = dbAll<RunRow>("SELECT * FROM runs WHERE thread_id = ? AND status = 'queued' ORDER BY queued_at ASC", threadId);
+  if (!queued.length) return 0;
+  const ts = now();
+  for (const run of queued) {
+    tx(() => {
+      dbRun("UPDATE runs SET status = 'interrupted', error = ?, ended_at = ? WHERE id = ?", reason, ts, run.id);
+      dbRun(
+        "UPDATE messages SET status = 'interrupted', error = ?, updated_at = ?, completed_at = ? WHERE id = ? AND status IN ('pending', 'streaming')",
+        reason,
+        ts,
+        ts,
+        run.message_id,
+      );
+    });
+    const message = run.message_id ? serializeMessage(getMessageRow(run.message_id)) : null;
+    publishThreadEvent(threadId, run.agent_id, run.id, 'run.completed', {
+      runId: run.id,
+      status: 'interrupted',
+      message,
+      run: serializeRun(getRunRow(run.id)),
+      usage: {},
+      model: run.model || null,
+      durationMs: 0,
+      ttftMs: null,
+      dispatchMs: null,
+      startedAt: null,
+      endedAt: ts,
+      error: reason,
+    });
+    finishWaiter(run.id, { runId: run.id, threadId, status: 'interrupted', message, error: reason });
+  }
+  if (!activeByThread.has(threadId)) {
+    dbRun('UPDATE threads SET busy = 0, updated_at = ? WHERE id = ?', ts, threadId);
+  }
+  publishThreadEvent(threadId, null, null, 'thread.updated', { thread: serializeThread(getThreadRow(threadId)) });
+  return queued.length;
+}
+
 export async function interruptThread(threadId: string): Promise<{ interrupted: boolean; runId?: string }> {
   getThreadRow(threadId);
   const active = activeByThread.get(threadId);
