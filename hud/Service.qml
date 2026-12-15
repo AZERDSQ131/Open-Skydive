@@ -121,13 +121,10 @@ Item {
   readonly property int logoSize: 94
   readonly property int logoY: 36
   readonly property int pillBaseWidth: 138
-  // La pastille s'élargit pendant la dictée pour laisser respirer la transcription,
-  // puis revient à sa taille validée dès que la phrase est terminée.
-  readonly property int pillWidth: {
-    if (!root.pillShowsTranscript) return root.pillBaseWidth
-    var approx = 84 + Math.round(Math.min(root.liveTail.length, 72) * 6.6)
-    return Math.max(root.pillBaseWidth, Math.min(390, approx))
-  }
+  // La pastille s'élargit d'un bloc pendant la dictée (largeur stable, pas de tremblement
+  // au fil des mots), puis revient à sa taille validée dès que la phrase est terminée.
+  readonly property int pillExpandedWidth: 340
+  readonly property int pillWidth: root.pillShowsTranscript ? root.pillExpandedWidth : root.pillBaseWidth
   readonly property int pillHeight: 44
   readonly property int pillY: 112
 
