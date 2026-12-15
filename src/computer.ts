@@ -3,10 +3,10 @@
 // Native fallbacks: hyprctl (windows/focus/monitor geometry), grim (screenshots), wtype (keyboard).
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG, getPaths } from './config.ts';
-import { errorMessage, newId, sleep } from './util.ts';
+import { errorMessage, newId, sleep, truncate } from './util.ts';
 
 export interface WindowInfo {
   window_id?: string | number;
@@ -58,6 +58,72 @@ function run(cmd: string, args: string[], opts: { timeoutMs?: number; env?: Reco
       },
     );
   });
+}
+
+function runWithInput(cmd: string, args: string[], input: string, timeoutMs = 5000): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      finish(124);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => (stdout += d));
+    child.stderr.on('data', (d: string) => (stderr += d));
+    child.on('error', (err) => {
+      stderr = errorMessage(err);
+      finish(127);
+    });
+    child.on('close', (code) => finish(typeof code === 'number' ? code : 1));
+    child.stdin.end(input);
+  });
+}
+
+function desktopEntryApps(): Array<{ name: string; id: string; launch: string; running: boolean }> {
+  const dirs = [
+    join(process.env.HOME || '', '.local/share/applications'),
+    ...String(process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share').split(':').filter(Boolean).map((d) => join(d, 'applications')),
+  ];
+  const out: Array<{ name: string; id: string; launch: string; running: boolean }> = [];
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir).filter((f) => f.endsWith('.desktop')).sort();
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      let raw = '';
+      try {
+        raw = readFileSync(join(dir, file), 'utf8');
+      } catch {
+        continue;
+      }
+      if (/^(NoDisplay|Hidden)=true$/m.test(raw)) continue;
+      const name = raw.match(/^Name=(.+)$/m)?.[1]?.trim();
+      const exec = raw.match(/^Exec=(.+)$/m)?.[1]?.trim().replace(/\s+%[fFuUdDnNickvm]/g, '');
+      const id = file.replace(/\.desktop$/, '');
+      if (!name || !exec || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ name, id, launch: exec, running: false });
+    }
+  }
+  return out;
 }
 
 const CURSOR_THEME_ID = 'com.open-skydive.cursor.black';
@@ -591,6 +657,49 @@ export class ComputerDriver {
       if (ev.ok) return `Focused window "${target.title || target.app_name}" via Hyprland dispatcher.`;
     }
     return `ERROR: could not focus window: ${cua.error || 'unknown error'}`;
+  }
+
+  async listApps(): Promise<Array<{ name: string; id: string; launch: string; running: boolean }>> {
+    const cua = await this.callCua('list_apps', {}, 8000);
+    const raw = cua.ok && Array.isArray(cua.data?.apps) ? cua.data.apps : [];
+    const seen = new Set<string>();
+    const apps: Array<{ name: string; id: string; launch: string; running: boolean }> = [];
+    for (const a of raw) {
+      if (!a || a.kind !== 'desktop') continue;
+      const name = String(a.name || '').trim();
+      const launch = String(a.launch_path || a.launchPath || '').trim();
+      if (!name || !launch) continue;
+      const id = String(a.bundle_id || a.bundleId || launch || name);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      apps.push({ name, id, launch, running: !!a.running });
+    }
+    if (!apps.length) return desktopEntryApps();
+    return apps.sort((a, b) => Number(b.running) - Number(a.running) || a.name.localeCompare(b.name));
+  }
+
+  async clipboard(action: 'read' | 'write', text = ''): Promise<string> {
+    if (action === 'write') {
+      if (typeof text !== 'string' || !text.length) return 'ERROR: text is required for clipboard write';
+      const cua = await this.callCua('clipboard_write', { text }, 6000);
+      if (cua.ok) return `Copied ${text.length} characters to the clipboard.`;
+      if (this.wayland && existsSync('/usr/bin/wl-copy')) {
+        const w = await runWithInput('wl-copy', [], text, 4000);
+        if (w.code === 0) return `Copied ${text.length} characters to the clipboard (wl-copy).`;
+        return `ERROR: could not write the clipboard (cua: ${cua.error}; wl-copy: ${w.stderr.trim()})`;
+      }
+      return `ERROR: could not write the clipboard: ${cua.error || 'unknown error'}`;
+    }
+    const cua = await this.callCua('clipboard_read', { include_text: true }, 6000);
+    if (cua.ok) {
+      const value = typeof cua.data?.text === 'string' ? cua.data.text : '';
+      return value ? `Clipboard text (${value.length} chars):\n${truncate(value, 4000)}` : 'The clipboard has no plain text.';
+    }
+    if (this.wayland && existsSync('/usr/bin/wl-paste')) {
+      const w = await run('wl-paste', ['--no-newline'], { timeoutMs: 4000 });
+      if (w.code === 0) return w.stdout ? `Clipboard text (${w.stdout.length} chars):\n${truncate(w.stdout, 4000)}` : 'The clipboard has no plain text.';
+    }
+    return `ERROR: could not read the clipboard: ${cua.error || 'unknown error'}`;
   }
 
   async launchApp(name: string, extraArgs: string[] = []): Promise<string> {

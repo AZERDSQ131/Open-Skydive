@@ -504,7 +504,7 @@ Recommendation for this machine:
 
 ## 9. Integration in Open-Skydive (backend with pluggable harnesses)
 
-Open-Skydive already exposes **harnesses** (`src/harness/types.ts`: `HarnessAdapter` with `probe()`, `send(ctx, prompt)`, `interrupt`, `replyPermission`) and a registry `src/harness/index.ts` (OpenCode + mock). A universal computer use system plugs into it naturally in two ways:
+Open-Skydive already exposes **harnesses** (`src/harness/types.ts`: `HarnessAdapter` with `probe()`, `send(ctx, prompt)`, `interrupt`, `replyPermission`) and a registry `src/harness/index.ts` (Mistral Large 4 + mock). A universal computer use system plugs into it naturally in two ways:
 
 - **Option A — `computer-use` harness**: a Node-side adapter that drives the Python/cua-driver system (via MCP or CLI) and emits the existing `toolStart`/`toolEnd`/`permission` events. `probe()` can run `cua-driver doctor` (+ check the Python module or backend capabilities) and publish `capabilities` (`screenshot`, `a11y_tree`, `wayland`, `foreground_only`…).
 - **Option B — MCP server**: the computer-use system (cua-driver `mcp`, or a homegrown MCP server around the Python libraries) is consumed as a tool by an existing harness; approval requests bubble up via Open-Skydive's `replyPermission`.

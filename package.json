@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Open-Skydive — local-first voice + computer-use agent backend on Mistral Large 4 (Omarchy CLI, cua-driver), git-versioned workspaces, memory, routines and streaming events. Zero runtime dependencies, Node >= 24.",
+  "description": "Open-Skydive — self-hosted, voice-controlled computer-use agent backend on the Mistral API (Mistral Large 4 + Voxtral transcription, Omarchy CLI, cua-driver). Mute by design: replies are text-only (no TTS). Git-versioned workspaces, memory, routines and streaming events. Zero runtime dependencies, Node >= 24.",
   "engines": {
     "node": ">=24"
   },

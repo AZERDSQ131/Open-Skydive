@@ -259,7 +259,7 @@ add(
   async () => ({
     name: CONFIG.name,
     version: CONFIG.version,
-    description: 'Open-Skydive backend — open-source, local-first computer-use agent backend (OpenCode harness + Mistral Voxtral transcription)',
+    description: 'Open-Skydive backend — self-hosted voice-controlled computer-use agent backend powered by the Mistral API (Mistral Large 4 + Voxtral transcription). Replies are text-only: Skydive does not speak (no TTS).',
     docs: '/openapi.json',
     health: '/health',
     api: '/v1',
@@ -1389,7 +1389,7 @@ export function buildOpenApi(): Record<string, any> {
     info: {
       title: 'Open-Skydive Backend API',
       version: CONFIG.version,
-      description: 'Open-Skydive agent backend: threads, agents, git workspaces, memory, routines, harnesses (OpenCode, mock) and Mistral Voxtral transcription. See docs/API.md for the full contract and event reference.',
+      description: 'Open-Skydive agent backend: threads, agents, git workspaces, memory, routines, harnesses (Mistral Large 4, mock) and Mistral Voxtral transcription. Voice is input-only: replies are text only (no TTS). See docs/API.md for the full contract and event reference.',
     },
     servers: [{ url: `http://${CONFIG.host}:${CONFIG.port}` }],
     components: {

@@ -10,7 +10,7 @@ import { clearAnnotations, listAnnotations } from '../src/annotations.ts';
 describe('Agent tools', () => {
   it('exposes the computer-use, Omarchy, shell and workspace tools', () => {
     const names = AGENT_TOOLS.map((t) => t.function.name);
-    for (const expected of ['computer_snapshot', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_drag', 'computer_list_windows', 'computer_focus_window', 'computer_launch_app', 'computer_wait', 'computer_annotate', 'omarchy', 'shell', 'read_file', 'write_file']) {
+    for (const expected of ['computer_snapshot', 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_drag', 'computer_list_windows', 'computer_focus_window', 'computer_launch_app', 'computer_wait', 'computer_list_apps', 'computer_clipboard', 'computer_annotate', 'omarchy', 'shell', 'read_file', 'write_file']) {
       assert.ok(names.includes(expected), `missing ${expected}`);
       assert.ok(TOOL_NAMES.has(expected));
     }
@@ -20,6 +20,24 @@ describe('Agent tools', () => {
     const annotate = AGENT_TOOLS.find((t) => t.function.name === 'computer_annotate')!;
     assert.match(annotate.function.description, /arrow/i);
     assert.deepEqual(annotate.function.parameters.required, ['action']);
+    const clipboard = AGENT_TOOLS.find((t) => t.function.name === 'computer_clipboard')!;
+    assert.deepEqual(clipboard.function.parameters.properties.action.enum, ['read', 'write']);
+    assert.deepEqual(clipboard.function.parameters.required, ['action']);
+  });
+
+  it('lists installed desktop apps and validates clipboard actions', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'open-skydive-tools-'));
+    const ctx = { workspace, agentId: 'agt_test', env: {} };
+    try {
+      const apps = await executeTool('computer_list_apps', {}, ctx);
+      assert.ok(!apps.isError, apps.text);
+      assert.match(apps.text, /Desktop apps|No installed desktop apps/);
+      const bad = await executeTool('computer_clipboard', { action: 'bad' }, ctx);
+      assert.equal(bad.isError, true);
+      assert.match(bad.text, /action must be/);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
   });
 
   it('draws arrows/text annotations and clears them', async () => {

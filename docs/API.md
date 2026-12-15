@@ -12,7 +12,7 @@ Complete contract for the HTTP backend: REST endpoints, streaming (SSE + NDJSON)
 - **IDs:** `agt_` agent, `thr_` thread, `msg_` message, `run_` run, `rtn_` routine, `fir_` routine firing. All timestamps are Unix epoch **milliseconds**.
 - **Errors:** non-2xx responses use `{ "error": "human readable message", "code": "machine_code", "details"?: ... }`. Common codes: `bad_request` (400), `invalid_json` (400), `unauthorized` (401), `not_found` (404), `agent_not_found`, `thread_not_found`, `method_not_allowed` (405), `conflict` (409), `payload_too_large` (413), `internal_error` (500), `transcription_not_configured` (503), `mistral_error` / `mistral_unreachable` (502/429).
 
-**Simple overview:** live voice captions stream on `/v1/events?types=voice`; the HUD pill width follows the caption text (138–340 px, leading `…` when longer). A new voice utterance preempts the active voice task and cancels waiting voice tasks. Screen annotations use `/v1/annotations` and `annotations.updated`; the overlay is click-through on every monitor. The full reference follows.
+**Simple overview:** live voice captions stream on `/v1/events?types=voice`; the HUD pill width follows the caption text (138–340 px, leading `…` when longer). A new voice utterance preempts the active voice task and cancels waiting voice tasks. **Voice replies are text only:** there is no text-to-speech endpoint and no audio playback of assistant replies. Screen annotations use `/v1/annotations` and `annotations.updated`; the overlay is click-through on every monitor. The full reference follows.
 
 ---
 
@@ -200,6 +200,8 @@ A denied action returns `DENIED: the user refused this action…` to the model a
 | `computer_focus_window` | Focus by `title` substring, `pid`, or `window_id`. |
 | `computer_launch_app` | Launch an app/command (`name`, optional `args[]`); spawned detached. |
 | `computer_wait` | Sleep 100–10000 ms (let the UI update); cancelled promptly when the run is interrupted. |
+| `computer_list_apps` | List installed desktop apps and running apps with id, launch command and running state. |
+| `computer_clipboard` | `{ action: "read" }` returns clipboard plain text; `{ action: "write", text }` puts text on the clipboard. |
 | `computer_annotate` | Draw arrows/text on the screen overlay or erase them. `{ action: "draw", shapes: [{ kind: "arrow", from_x, from_y, to_x, to_y, color?, width?, ttl_ms? } \| { kind: "text", x, y, text, color?, size?, ttl_ms? }] }` (1–20 shapes per call) or `{ action: "clear", id? }`. Coordinates are global logical pixels in the latest `computer_snapshot` space (multi-monitor bounding box). Default color `#ff5a36`, arrow width 6, text size 30. |
 | `omarchy` | Run an **Omarchy CLI** command (`args`, `timeout_ms?`) — volume, brightness, Wi-Fi, Bluetooth, theme/wallpaper/fonts, screenshots/OCR/recording, windows/monitors, notifications, reminders, power/session, packages, launchers, bar/dock/menu. E.g. `audio output volume raise`, `brightness display 70%`, `network wifi toggle`, `capture screenshot region copy`. Run `omarchy commands` for the full catalog. |
 | `shell` | Run a bash command (`command`, `cwd?`, `timeout_ms?`), returns exit code/stdout/stderr. |
@@ -229,7 +231,7 @@ The backend owns the full voice pipeline. On boot, unless `OPEN_SKYDIVE_VOICE_AU
 2. Connects to Mistral Realtime (`wss://api.mistral.ai/v1/audio/transcriptions/realtime?model=voxtral-mini-transcribe-realtime-3`) with `session.update`: `audio_format: pcm_s16le @ 16 kHz`, `target_streaming_delay_ms: 480`, optional `language` / `context_bias`, **`turn_detection: {}`**.
 3. Captures the microphone with `parec` (PulseAudio/PipeWire) or `arecord` (ALSA) — or `OPEN_SKYDIVE_MIC_CMD` — and streams 100 ms PCM frames (`input_audio.append`).
 4. Live partial captions come from `transcription.text.delta`. When you stop speaking (`turn.end`), the backend waits `OPEN_SKYDIVE_VOICE_TURN_FLUSH_MS` (800 ms) for trailing words (or until the next `turn.start`), then emits `voice.transcript.final` and submits the text to the voice thread.
-5. The final transcript is sent to **Mistral Large 4**, which can act with the **Omarchy CLI** (`omarchy` tool: system commands), the **computer-use** tools (`computer_*`, including `computer_annotate`) and `shell`/workspace files. Its reply streams as normal `thread.*` events and `voice.result`. The voice loop is latest-command-wins: a new utterance spoken meanwhile interrupts the active voice run and cancels queued voice runs before submitting the new one (running shell/omarchy/wait tools are aborted promptly). Typed messages on the thread still queue normally.
+5. The final transcript is sent to **Mistral Large 4**, which can act with the **Omarchy CLI** (`omarchy` tool: system commands), the **computer-use** tools (`computer_*`, including `computer_annotate`, `computer_list_apps`, `computer_clipboard`) and `shell`/workspace files. Its reply streams as normal `thread.*` events and `voice.result` — **text only; Skydive does not speak replies and there is no TTS**. The voice loop is latest-command-wins: a new utterance spoken meanwhile interrupts the active voice run and cancels queued voice runs before submitting the new one (running shell/omarchy/wait tools are aborted promptly). Typed messages on the thread still queue normally.
 
 ### Voice state
 

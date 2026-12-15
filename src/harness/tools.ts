@@ -153,6 +153,24 @@ export const AGENT_TOOLS: Array<Record<string, any>> = [
     },
   ),
   fn(
+    'computer_list_apps',
+    'List installed desktop applications and running apps with their name, id, launch command and running state. Use this before launching an app when you are not sure of its exact command (e.g. "Files", "Terminal", "X").',
+    { type: 'object', properties: {}, additionalProperties: false },
+  ),
+  fn(
+    'computer_clipboard',
+    'Read or write plain text on the system clipboard reliably without keyboard shortcuts. Use action "read" to get a copied URL/link/text, or action "write" to put text on the clipboard before pasting with computer_key (e.g. key "v" + modifiers ["ctrl"]).',
+    {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'write'] },
+        text: { type: 'string', description: 'Text to copy when action="write".' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  ),
+  fn(
     'computer_annotate',
     'Draw arrows and write text on top of the user\'s screen (a transparent click-through overlay visible on every monitor), or erase them. Coordinates are global logical desktop pixels, the same space as computer_snapshot (origin top-left across the whole multi-monitor desktop). Use action "draw" with a shapes array (1-20 items) to draw one or more marks in a single call: {"kind":"arrow","from_x":x1,"from_y":y1,"to_x":x2,"to_y":y2} or {"kind":"text","x":x,"y":y,"text":"label"} (optional "color":"#rrggbb" default #ff5a36, "width" for arrows, "size" for text, "ttl_ms" for temporary marks). Use action "clear" to erase all annotations (or only id if provided) when done or when the user asks. Annotations persist until cleared, so always erase them when they are no longer needed.',
     {
@@ -383,6 +401,19 @@ export async function executeTool(name: string, rawArgs: any, ctx: ToolContext):
           ctx.signal?.addEventListener('abort', done, { once: true });
         });
         return { text: ctx.signal?.aborted ? 'Wait cancelled.' : `Waited ${ms} ms.` };
+      }
+      case 'computer_list_apps': {
+        const apps = await computer.listApps();
+        if (!apps.length) return { text: 'No installed desktop apps found.' };
+        const lines = apps.slice(0, 120).map((a) => `- ${a.name}${a.running ? ' [running]' : ''} — id=${a.id} — launch: ${a.launch}`);
+        if (apps.length > lines.length) lines.push(`… +${apps.length - lines.length} more apps`);
+        return { text: `Desktop apps (${apps.length}):\n${lines.join('\n')}` };
+      }
+      case 'computer_clipboard': {
+        const action = String(args.action || '').trim().toLowerCase();
+        if (action !== 'read' && action !== 'write') return { text: 'ERROR: action must be "read" or "write"', isError: true };
+        const out = await computer.clipboard(action, typeof args.text === 'string' ? args.text : '');
+        return { text: out, ...(out.startsWith('ERROR:') ? { isError: true } : {}) };
       }
       case 'computer_annotate': {
         const action = String(args.action || '').trim().toLowerCase();

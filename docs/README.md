@@ -26,4 +26,6 @@ export MISTRAL_API_KEY=...
 npm start
 ```
 
-The backend listens to the microphone, transcribes live with Mistral Voxtral Realtime, and when you stop speaking sends the final transcript to **Mistral Large 4**, which can control the PC with **Omarchy CLI commands** (`omarchy` tool), **computer use** (`computer_*` tools), and the shell/files — then answers in one or two spoken-style sentences.
+The backend listens to the microphone, transcribes live with Mistral Voxtral Realtime, and when you stop speaking sends the final transcript to **Mistral Large 4**, which can control the PC with **Omarchy CLI commands** (`omarchy` tool), **computer use** (`computer_*` tools), and the shell/files — then answers in one or two short **text** sentences.
+
+**Honest scope:** the backend, tools, SQLite data and HUD run locally, but transcription and Mistral Large 4 use the **Mistral cloud API** (not offline/local inference). **Skydive is voice-controlled but mute by design:** it listens, transcribes and shows text replies; there is no text-to-speech or audio playback of replies.

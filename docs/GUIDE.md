@@ -4,8 +4,9 @@ This guide describes the full runtime loop: **you speak → the backend transcri
 
 ## At a glance (simple English)
 
+- **Voice in, text out (mute by design):** Skydive listens through the microphone and transcribes with Mistral Voxtral Realtime, then Mistral Large 4 replies **in text only**. There is **no text-to-speech** and no audio playback of replies. The backend is self-hosted, but speech recognition and Mistral Large 4 use the Mistral cloud API (not offline/local inference).
 - **Live transcript:** captions update while you speak. The pill grows and shrinks with the text (138 px minimum, 340 px maximum) and shows `… last words` when the text is too long.
-- **Tasks finish, new commands replace old ones:** the agent has up to 32 model/tool steps by default. A new voice utterance interrupts the current task and cancels waiting voice tasks. `shell`, `omarchy` and `computer_wait` stop quickly on interrupt.
+- **Tasks finish, new commands replace old ones:** the agent has up to 32 model/tool steps by default. A new voice utterance interrupts the current task and cancels waiting voice tasks. `shell`, `omarchy` and `computer_wait` stop quickly on interrupt. It finds apps with `computer_list_apps` and uses `omarchy launch files` / `terminal` / `browser` instead of guessing commands; `computer_clipboard` reads/writes links and text directly.
 - **Pause:** stops the microphone, realtime WebSocket, active voice task and waiting voice tasks.
 - **HUD placement:** one HUD only, on the primary screen by default (`OPEN_SKYDIVE_HUD_SCREEN` selects an output name).
 - **Screen annotations:** `computer_annotate` draws arrows/text on all monitors and can clear them. Also exposed as `/v1/annotations` REST endpoints and `annotations.updated` SSE events. The overlay is click-through.
@@ -105,6 +106,8 @@ The final transcript is submitted as a user message to the voice thread. The Mis
 | `computer_snapshot` | Screen image + active window + all windows (bounds/pids/ids) in logical pixels. |
 | `computer_click` / `computer_type` / `computer_key` / `computer_scroll` / `computer_drag` | Real mouse and keyboard input at snapshot coordinates. |
 | `computer_list_windows` / `computer_focus_window` / `computer_launch_app` / `computer_wait` | Window discovery, focus, app launching, settling waits. |
+| `computer_list_apps` | List installed desktop apps + running state with exact launch commands. |
+| `computer_clipboard` | Read or write plain text on the clipboard (`action: "read"|"write"`, `text?`) — fast link copy/paste without shell hacks. |
 | `computer_annotate` | Draw arrows and write short text labels on a click-through overlay (multi-monitor snapshot coordinates), or `action: "clear"` to erase them. |
 | `shell` | Bash command in the workspace (scripts, package managers, files, network). |
 | `read_file` / `write_file` | Workspace files (memory `.memory/`, `soul.md`, skills, notes). |
@@ -199,7 +202,7 @@ The implementation follows the universal architecture from [`computer-use-python
 ## 9. Tests and benchmarks
 
 ```bash
-npm test                              # 60 unit + live tests (live parts skip without a key)
+npm test                              # 61 unit + live tests (live parts skip without a key)
 OPEN_SKYDIVE_TEST_MISTRAL_KEY=... npm test
 node bench/bench.mjs                  # local benchmarks (mock harness)
 node bench/bench.mjs --mistral        # live Mistral Large 4 turns
