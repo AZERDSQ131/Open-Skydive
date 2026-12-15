@@ -32,11 +32,16 @@ Item {
   // Annotations écran (flèches / texte) envoyées par le backend (SSE annotations.updated)
   property var annotations: []
 
-  readonly property string liveTail: {
-    var t = String(root.liveTranscript || "").trim()
-    if (t.length <= 72) return t
-    return "\u2026" + t.slice(t.length - 71)
+  // Mesure du transcript live pour adapter la largeur de la pastille en direct.
+  TextMetrics {
+    id: transcriptMetrics
+    font.family: "Adwaita Sans"
+    font.pixelSize: 13
+    font.weight: Font.Medium
+    text: root.liveTail
   }
+
+  readonly property string liveTail: String(root.liveTranscript || "").trim()
 
   readonly property string pillText: {
     if (!root.listening) return "Paused"
@@ -161,10 +166,12 @@ Item {
   readonly property int logoSize: 94
   readonly property int logoY: 36
   readonly property int pillBaseWidth: 138
-  // La pastille s'élargit d'un bloc pendant la dictée (largeur stable, pas de tremblement
-  // au fil des mots), puis revient à sa taille validée dès que la phrase est terminée.
+  // Pendant la dictée la pastille s'adapte en direct à la largeur du texte (entre la
+  // largeur de base et pillExpandedWidth). Au-delà, le label tronque à gauche avec "… texte".
   readonly property int pillExpandedWidth: 340
-  readonly property int pillWidth: root.pillShowsTranscript ? root.pillExpandedWidth : root.pillBaseWidth
+  readonly property int pillWidth: root.pillShowsTranscript
+    ? Math.min(root.pillExpandedWidth, Math.max(root.pillBaseWidth, Math.ceil(transcriptMetrics.advanceWidth) + 62))
+    : root.pillBaseWidth
   readonly property int pillHeight: 44
   readonly property int pillY: 112
 
@@ -967,7 +974,7 @@ Item {
             text: root.pillText
             color: "#392d40"
             font.family: "Adwaita Sans"
-            font.pixelSize: root.pillShowsTranscript ? 12.5 : 16
+            font.pixelSize: root.pillShowsTranscript ? 13 : 16
             font.weight: root.pillShowsTranscript ? Font.Medium : Font.DemiBold
             textFormat: Text.PlainText
             elide: Text.ElideLeft
